@@ -1,0 +1,9 @@
+{
+  // Сервер ігрового стола «Війна за Фанделвер»
+  "name": "fandelver-stil",
+  "main": "index.js",
+  "compatibility_date": "2026-11-01",
+  "vars": { "FIREBASE_PROJECT": "fandelver-885cb" },
+  "durable_objects": { "bindings": [{ "name": "TABLE", "class_name": "Table" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Table"] }]
+}
