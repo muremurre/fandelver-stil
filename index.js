@@ -57,8 +57,8 @@ export class Table extends DurableObject {
     if (!this.scenes.has(this.meta("active"))) this.meta("active", [...this.scenes.keys()][0]);
     if (!this.meta("secret")) this.meta("secret", rid() + rid() + rid());
     const js = (k, d) => { try { return JSON.parse(this.meta("j:" + k)) ?? d; } catch (e) { return d; } };
-    this.st = { pause: js("pause", 0), fight: js("fight", null), perms: js("perms", {}), ps: js("ps", {}), blocked: js("blocked", {}), people: js("people", {}), mus: js("mus", {}), pend: js("pend", []), jobs: js("jobs", []), hs: js("hs", {}) };
-    this.vc = new Map(); this.sent = new WeakMap(); this.ver = 0;
+    this.st = { pause: js("pause", 0), fight: js("fight", null), perms: js("perms", {}), ps: js("ps", {}), blocked: js("blocked", {}), people: js("people", {}), mus: js("mus", {}), pend: js("pend", []), jobs: js("jobs", []), hs: js("hs", {}), rest: js("rest", {}), rr: js("rr", {}) };
+    this.vc = new Map(); this.sent = new WeakMap(); this.ver = 0; for (const o of this.objs.values()) if (o.k === "e" && ("te" in o || "rn" in o)) { delete o.te; delete o.rn; delete o.lr; delete o.ini; this.saveObj(o); }
   }
   put(k) { this.meta("j:" + k, JSON.stringify(this.st[k])); }
   meta(k, v) {
@@ -237,7 +237,7 @@ export class Table extends DurableObject {
   news(ws, a) { let S = this.sent.get(ws); if (!S) this.sent.set(ws, S = new Set()); const sc = this.sceneOf(a), o = []; for (const q of this.objs.values()) if (q.sc === sc && q.k === "w" && !S.has(q.id) && this.obSee(a, q)) { S.add(q.id); o.push(q); } return o; }
   hello(ws) {
     const a = this.at(ws), id = this.sceneOf(a), dm = a.r === "dm", s = this.scenes.get(id); this.sent.set(ws, new Set(dm ? [] : [...this.objs.values()].filter(o => o.sc === id && o.k === "w" && this.obSee(a, o)).map(o => o.id)));
-    return { t: "hello", now: Date.now(), me: { r: a.r, n: a.n, h: a.h, uid: a.uid, may: this.rights(a) }, scene: { id, ...s }, active: this.meta("active"), pause: this.st.pause ? 1 : 0,
+    return { t: "hello", now: Date.now(), me: { r: a.r, n: a.n, h: a.h, uid: a.uid, may: this.rights(a) }, scene: { id, ...s }, active: this.meta("active"), pause: this.st.pause ? 1 : 0, rest: Object.keys(this.st.rest),
       scenes: dm ? [...this.scenes].map(([k, s]) => ({ id: k, name: s.name })) : null, size: dm ? this.sql.databaseSize : 0, lib: dm ? this.meta("lib") ? 1 : 0 : 0,
       maps: [...this.maps.values()].filter(m => m.scene === id).map(({ fog, ...m }) => ({ ...m, name: dm ? m.name : "", fog: b64(fog) })), toks: this.view(a), obs: [...this.objs.values()].filter(o => o.sc === id && this.obSee(a, o)),
       fight: this.fview(a), mus: this.st.mus, songs: [...this.songs.values()], pend: dm ? this.st.pend : null, info: dm ? this.info() : null, hs: this.st.hs };
@@ -266,17 +266,61 @@ export class Table extends DurableObject {
 
   /* ---------- бій ---------- */
   fview(a) { const f = this.st.fight; if (!f) return null; const l = f.l.map((e, i) => { const t = this.toks.get(e.id); return !t || !this.sees(a, t) ? i === f.i ? { u: 1 } : null : { ...e, n: a.r === "dm" ? e.n : this.face(a, t).name || "Невідомий" }; }); return { r: f.r, sc: f.sc, l: l.filter(Boolean), cur: f.l[f.i] && l[f.i] && !l[f.i].u ? f.l[f.i].id : "", hid: !!(f.l[f.i] && (!l[f.i] || l[f.i].u)) }; }
+  async alarm() {} // лишилося від відліку часу: закляття прибирає майстер
+  // закляття скінчилося: область зникає, накладені нею стани теж
+  fade(o, quiet) {
+    if (!this.objs.has(o.id)) return; this.objDel(o); const t = this.toks.get(o.by);
+    for (const [id, c] of o.tc || []) { const x = this.toks.get(id); if (!x) continue; if (x.k === "h") this.job(x.ref, "uncond", { c }); else if ((x.conds || []).includes(c)) { x.conds = x.conds.filter(q => q !== c); this.saveTok(x); this.tok(x); } }
+    if (!quiet && o.cs && t && t.k === "h" && (this.st.hs[t.ref] || {}).conc === o.cs) this.job(t.ref, "unconc", { c: o.cs });
+    if (!quiet) this.log({ k: "sys", x: `Закляття скінчилося: ${o.n}` });
+  }
   fsend() { this.put("fight"); this.each(a => ({ t: "fight", f: this.fview(a) })); }
   speed(t) { const h = this.who1(t), c = t.k === "h" ? h.conds || [] : t.conds || []; if (c.some(k => ["restrained", "grappled", ...FAILS].includes(k))) return 0; return Math.floor((h.spd ?? 30) / 5); }
   begin(l, sc) {
-    const o = l.map(id => this.toks.get(id)).filter(t => t && ["h", "f", "n"].includes(t.k)).map(t => { const h = this.who1(t), r = die(20), b = Math.round(h.ini || 0); return { id: t.id, n: t.name || "?", v: r + b, z: b + Math.random() / 9, a: 0, b: 0, x: 0, mv: 0, k: 0 }; }); if (!o.length) return;
+    const o = [...new Set(l)].map(id => this.toks.get(id)).filter(t => t && ["h", "f", "n"].includes(t.k)).map(t => { const h = this.who1(t), r = die(20), b = Math.round(h.ini || 0); return { id: t.id, n: t.name || "?", v: r + b, z: b + Math.random() / 9, a: 0, b: 0, x: 0, mv: 0, k: 0 }; }); if (!o.length) return;
     o.sort((a, b) => b.v - a.v || b.z - a.z); this.st.fight = { r: 1, i: 0, sc, l: o }; this.log({ k: "sys", x: "Почався бій. Ініціатива: " + o.filter(e => !this.toks.get(e.id).hid).map(e => `${e.n} ${e.v}`).join(", ") }); this.turn();
   }
   turn() {
     const f = this.st.fight, e = f.l[f.i], t = this.toks.get(e.id); Object.assign(e, { a: 0, b: 0, x: 0, mv: 0, k: 0, d: 0 });
     if (t && t.dodge) { delete t.dodge; this.saveTok(t); this.tok(t); }
-    for (const o of [...this.objs.values()]) if (o.k === "e" && o.by === e.id && o.rn && f.r >= o.rn) this.objDel(o);
     this.fsend(); if (t && t.k === "h") { const h = this.st.hs[t.ref]; if (h && h.hp <= 0) this.death(t, h); }
+  }
+  anim(t, E) { this.saveTok(t); this.each(b => { if (this.sceneOf(b) !== t.scene) return null; const s = this.sees(b, t), v = E.tg.filter(x => { const y = this.toks.get(x.id); return y && this.sees(b, y); }); return s || v.length || (E.o && this.was(t.scene, Math.floor(E.o[0]), Math.floor(E.o[1]))) ? { ...E, r: t.r, see: s ? 1 : 0, from: s ? E.from : v[0] ? v[0].p : E.o || E.from, tg: v } : null; }); }
+  // натхнення: сервер пам'ятає останній кидок героя й дозволяє перекинути його
+  offer(h, q, x) {
+    if (!(this.st.hs[h] || {}).insp) return; this.st.rr[h] = { ...q, at: Date.now() }; this.put("rr"); const own = a => a.r === "p" && a.uid !== "preview" && (a.h.includes(h) || a.h.includes("*")); let n = 0;
+    this.each(a => own(a) ? (n++, { t: "re", h, n: this.hn(h), x }) : null); if (!n) this.each(a => a.r === "dm" ? { t: "re", h, n: this.hn(h), x } : null);
+  }
+  redo(h, H, a, no) {
+    const q = this.st.rr[h]; if (!H.insp) return no("Натхнення немає"); if (!q || Date.now() - q.at > 9e4) return no("Цей кидок уже не перекинути");
+    if (this.st.pause && a.r !== "dm") return no("Гру зупинено"); const t = this.toks.get(q.tid), x = this.toks.get(q.x), p = this.st.pend.find(y => y.id === q.pid);
+    if (q.k === "atk" && (!t || !x)) return no("Цілі вже немає"); if (q.k === "save" && (!p || !p.l.some(y => y.id === q.x))) return no("Майстер уже застосував наслідки");
+    delete this.st.rr[h]; this.put("rr"); H.insp = 0; this.put("hs"); this.each(() => ({ t: "hs", hs: this.st.hs })); this.job(h, "insp", { v: 0 });
+    const v = q.r.d.map(y => y[1]), n = die(20), k = q.r.adv ? Math.max(...v) : 0, g = q.r.adv > 0 ? Math.max(k, n) : q.r.adv < 0 ? Math.min(k, n) : n, R = { d: q.r.adv ? [[20, k, g === k ? 0 : 1], [20, n, g === k ? 1 : 0]] : [[20, n]], b: q.r.b, tot: g + q.r.b, adv: q.r.adv, cr: g === 20 ? 20 : g === 1 ? 1 : 0 }, who = { n: this.hn(h), uid: a.uid, sk: "" }, why = "натхнення";
+    if (q.k === "roll") return this.roll(who, { ti: q.ti, hid: q.hid, why }, R);
+    if (q.k === "save") {
+      const ok = R.cr !== 1 && (R.cr === 20 || R.tot >= q.dc), e = p.l.find(y => y.id === q.x); if (ok) { const [v2, w] = adjust(q.half ? Math.floor(q.tot / 2) : 0, q.ty, H); e.v = v2; e.raw = q.half ? Math.floor(q.tot / 2) : 0; e.why = w || "врятувався, натхнення"; e.cond = ""; if (!(v2 > 0)) p.l = p.l.filter(y => y !== e); if (!p.l.length) this.st.pend = this.st.pend.filter(y => y !== p); this.put("pend"); this.pend(); }
+      return this.roll(who, { ti: `Рятунок: ${q.n}`, res: ok ? "встояв" : "не встояв", why, act: 1 }, R);
+    }
+    const c = q.c, X = this.who1(x), ok = R.cr === 20 || (R.cr !== 1 && R.tot >= (X.ac || 10)), cr = ok && (R.cr === 20 || q.near), dg = ok && c.dmg ? this.dice(c.dmg, cr) : null, from = mid(t);
+    this.anim(t, { t: "act", id: t.id, from, n: c.n, st: c.st, own: c.own, melee: c.melee, sh: null, o: null, dir: null, cnt: 1, k: "atk", ty: c.ty, tg: [{ id: x.id, p: mid(x), ok: ok ? cr ? 2 : 1 : R.cr === 1 ? -1 : 0, v: dg ? dg.tot : 0 }] });
+    this.roll(who, { ti: c.n + ": атака", tgn: x.k === "h" || x.nv !== 0 ? x.name : "", res: ok ? cr ? "критичне влучання" : "влучання" : R.cr === 1 ? "критичний промах" : "промах", why, act: 1, D: dg, dty: c.ty }, R);
+    if (dg || (ok && c.cond)) { const [v2, w] = adjust(dg ? dg.tot : 0, c.ty, X); this.hurt(c.n, who.n, [{ id: x.id, n: x.name, v: v2, raw: dg ? dg.tot : 0, why: w, cond: c.cond }]); }
+  }
+  /* ---------- відпочинок і нагороди загону ---------- */
+  resting(fx) { this.put("rest"); this.each(() => ({ t: "rest", l: Object.keys(this.st.rest), ...(fx || {}) })); }
+  camp(d, no) {
+    const L = [...new Set(ids(d.h, 20))], hs = this.st.hs, N = l => l.map(h => this.hn(h)).join(", "), v = int(d.v, -999, 999, 0); if (!L.length) return no("Виберіть героїв");
+    if (d.w === "short" || d.w === "long") {
+      if (this.st.fight) return no("Спершу завершіть бій"); const lg = d.w === "long", up = L.filter(h => !hs[h] || hs[h].hp > 0), dn = L.filter(h => !up.includes(h)); if (!up.length) return no("З 0 хітів відпочити не можна. Спершу героїв треба підлікувати");
+      for (const h of up) { this.job(h, lg ? "lrest" : "srest"); if (lg) delete this.st.rest[h]; else this.st.rest[h] = 1; }
+      this.resting({ fx: lg ? "l" : "s", n: N(up) }); this.log({ k: "sys", x: `${lg ? "Довгий" : "Короткий"} відпочинок: ${N(up)}${dn.length ? `. Без тями й не відпочивають: ${N(dn)}` : ""}` }); return;
+    }
+    if (d.w === "stop") { this.st.rest = {}; this.resting(); this.log({ k: "sys", x: "Короткий відпочинок завершено" }); return; }
+    if (d.w === "insp") { for (const h of L) { if (hs[h]) hs[h].insp = v ? 1 : 0; this.job(h, "insp", { v: v ? 1 : 0 }); } this.put("hs"); this.each(() => ({ t: "hs", hs })); this.log({ k: "sys", x: `${v ? "Героїчне натхнення отримує" : "Натхнення втрачає"}: ${N(L)}` }); return; }
+    if (d.w === "hp" && v) { for (const h of L) { const t = [...this.toks.values()].find(q => q.k === "h" && q.ref === h); if (t) this.hit(t, v); else { if (hs[h]) hs[h].hp = Math.max(0, Math.min(hs[h].max, hs[h].hp + v)); this.job(h, "hp", { v: (v > 0 ? "+" : "") + v }); } } this.put("hs"); this.log({ k: "sys", x: `${v > 0 ? "Лікування" : "Шкода"} ${Math.abs(v)}: ${N(L)}` }); return; }
+    if (d.w === "thp" && v > 0) { for (const h of L) this.job(h, "thp", { v }); this.log({ k: "sys", x: `Тимчасові хіти ${v}: ${N(L)}` }); return; }
+    if (d.w === "exh" && v) { for (const h of L) this.job(h, "exh", { v: v > 0 ? 1 : -1 }); this.log({ k: "sys", x: `Виснаження ${v > 0 ? "+1" : "−1"}: ${N(L)}` }); }
   }
   death(t, h) {
     const d = { s: 0, f: 0, st: 0, ...(h.ds || {}) }; if (d.st || d.f >= 3) return; const r = die(20); let x, op = {};
@@ -298,7 +342,7 @@ export class Table extends DurableObject {
   d20(b, m) { const x = die(20), y = m ? die(20) : x, r = m > 0 ? Math.max(x, y) : m < 0 ? Math.min(x, y) : x; return { d: m ? [[20, x, x === r ? 0 : 1], [20, y, x !== r && y === r ? 0 : 1]].map((q, i, l) => i && !l[0][2] ? [q[0], q[1], 1] : q) : [[20, x]], b, tot: r + b, r, adv: m, cr: r === 20 ? 20 : r === 1 ? 1 : 0 }; }
   roll(who, o, r) { const { r: _, ...R } = r; this.log({ k: "roll", uid: who.uid, n: who.n, sk: who.sk || "", ...o, R }); }
   // шкода й стани чекають на «Застосувати» майстра; лікування одразу
-  hurt(ti, by, l) { l = l.filter(x => x.v > 0 || x.cond || (x.raw > 0 && x.why)); if (!l.length) return; this.st.pend.push({ id: rid(), ti, by, l }); if (this.st.pend.length > 40) this.st.pend.shift(); this.put("pend"); this.pend(); }
+  hurt(ti, by, l, z = "") { l = l.filter(x => x.v > 0 || x.cond || (x.raw > 0 && x.why)); if (!l.length) return ""; const pid = rid(); this.st.pend.push({ id: pid, ti, by, l, ...(z ? { z } : {}) }); if (this.st.pend.length > 40) this.st.pend.shift(); this.put("pend"); this.pend(); return pid; }
   pend() { this.each(a => a.r === "dm" ? { t: "pend", l: this.st.pend } : null); }
   hit(t, v, cond) {
     if (t.k === "h") { const h = this.st.hs[t.ref]; if (v) { if (h) h.hp = Math.max(0, Math.min(h.max, h.hp + v)); this.job(t.ref, "hp", { v: (v > 0 ? "+" : "") + v }); } if (cond) this.job(t.ref, "cond", { c: cond }); }
@@ -316,29 +360,29 @@ export class Table extends DurableObject {
     const bad = this.spend(a, t, c.cost, c.k === "atk" && !c.sid ? Math.max(1, c.na) : 0); if (bad) return no(bad);
     if (q.job && t.k === "h") this.job(t.ref, "use", { use: { slot: int(q.job.slot, 0, 9, 0), conc: str(q.job.conc, 60), take: str(q.job.take, 80), ammo: str(q.job.ammo, 80), res: str(q.job.res, 40) } });
     const who = { n: t.k === "h" || t.nv !== 0 ? t.name : "Невідомий", uid: a.uid, sk }, E = { t: "act", id: t.id, from, n: c.n, st: c.st, own: c.own, melee: c.melee, sh, o, dir: dp, tg: [], cnt: c.cnt, k: c.k, ty: c.ty }, aim = T[0] ? mid(T[0]) : pt; if (aim && (aim[0] !== from[0] || aim[1] !== from[1])) t.r = Math.round(Math.atan2(aim[1] - from[1], aim[0] - from[0]) * 180 / Math.PI - 90);
-    const send = () => { this.saveTok(t); this.each(b => { if (this.sceneOf(b) !== t.scene) return null; const s = this.sees(b, t), v = E.tg.filter(x => { const y = this.toks.get(x.id); return y && this.sees(b, y); }); return s || v.length || (E.o && this.was(t.scene, Math.floor(E.o[0]), Math.floor(E.o[1]))) ? { ...E, r: t.r, see: s ? 1 : 0, from: s ? E.from : v[0] ? v[0].p : E.o || E.from, tg: v } : null; }); };
+    const send = () => this.anim(t, E);
     if (c.k === "atk") {
       for (const x of T) {
         const A = this.who1(t), X = this.who1(x), [up, dn] = atkMode(t.k === "h" ? A : t, { conds: X.conds || x.conds, dodge: x.dodge }, c.melee); if (far) dn.push("далека дистанція"); if (!c.melee && [...this.toks.values()].some(z => z !== t && z.scene === t.scene && ["h", "f"].includes(z.k) && z.k !== t.k && ["h", "f"].includes(t.k) && !z.hid && this.hp(z)[0] > 0 && gap(t, z) <= 1)) dn.push("ворог поруч");
         const m = int(d.adv, -1, 1, 0); if (m > 0) up.push("перевага"); if (m < 0) dn.push("перешкода"); const r = this.d20(c.hit - 2 * (A.exh || 0), !!up.length === !!dn.length ? 0 : up.length ? 1 : -1), ac = t.k === "h" || x.k !== "h" ? X.ac || 10 : X.ac || 10, ok = r.cr === 20 || (r.cr !== 1 && r.tot >= ac);
         const near = c.melee && gap(t, x) <= 1 && (X.conds || x.conds || []).some(k => ["paralyzed", "unconscious"].includes(k)), cr = ok && (r.cr === 20 || near), dg = ok && c.dmg ? this.dice(c.dmg, cr) : null;
         E.tg.push({ id: x.id, p: mid(x), ok: ok ? cr ? 2 : 1 : r.cr === 1 ? -1 : 0, v: dg ? dg.tot : 0 });
-        this.roll(who, { ti: c.n + ": атака", tgn: x.k === "h" || x.nv !== 0 ? x.name : "", res: ok ? cr ? "критичне влучання" : "влучання" : r.cr === 1 ? "критичний промах" : "промах", why: [...up, ...dn].join(", "), hid, act: 1, D: dg, dty: c.ty }, r);
+        this.roll(who, { ti: c.n + ": атака", tgn: x.k === "h" || x.nv !== 0 ? x.name : "", res: ok ? cr ? "критичне влучання" : "влучання" : r.cr === 1 ? "критичний промах" : "промах", why: [...up, ...dn].join(", "), hid, act: 1, D: dg, dty: c.ty }, r); if (t.k === "h" && !ok) this.offer(t.ref, { k: "atk", tid: t.id, x: x.id, c: { n: c.n, st: c.st, own: c.own, melee: c.melee, ty: c.ty, dmg: c.dmg, cond: c.cond }, r: { d: r.d, b: r.b, adv: r.adv }, near }, `${c.n}: промах, ${r.tot}`);
         if (dg || (ok && c.cond)) { const [v, why] = adjust(dg ? dg.tot : 0, c.ty, X); this.hurt(c.n, who.n, [{ id: x.id, n: x.name, v, raw: dg ? dg.tot : 0, why, cond: c.cond }]); }
       }
     } else {
       if (sh) T = [...this.toks.values()].filter(x => x.scene === t.scene && ["h", "f", "n"].includes(x.k) && !(c.self && x === t) && this.hp(x)[1] > 0 && hitBy(sh, o, dp, x, W));
-      const dg = c.dmg && c.k !== "util" ? this.dice(c.dmg) : null, out = [], sv = [];
+      const dg = c.dmg && c.k !== "util" ? this.dice(c.dmg) : null, out = [], sv = [], fl = [];
       for (const x of T) {
         const X = this.who1(x), e = { id: x.id, p: mid(x), ok: 1, v: dg ? dg.tot : 0 };
-        if (c.k === "save") { const cs = X.conds || x.conds || [], auto = c.sv < 2 && cs.some(k => FAILS.includes(k)), r = this.d20((X.sv || [])[c.sv] || 0, c.sv === 1 && (x.dodge || cs.includes("restrained")) ? x.dodge && !cs.includes("restrained") ? 1 : -1 : 0), ok = !auto && r.cr !== 1 && (r.cr === 20 || r.tot >= c.dc); e.sv = r.r; e.ok = ok ? 0 : 1; e.v = dg ? ok ? c.half ? Math.floor(dg.tot / 2) : 0 : dg.tot : 0; sv.push({ n: x.k === "h" || (x.nv !== 0 && !x.hid) ? x.name : "Невідомий", id: x.id, r: r.r, b: r.b, tot: r.tot, ok: ok ? 1 : 0 }); }
+        if (c.k === "save") { const cs = X.conds || x.conds || [], auto = c.sv < 2 && cs.some(k => FAILS.includes(k)), r = this.d20((X.sv || [])[c.sv] || 0, c.sv === 1 && (x.dodge || cs.includes("restrained")) ? x.dodge && !cs.includes("restrained") ? 1 : -1 : 0), ok = !auto && r.cr !== 1 && (r.cr === 20 || r.tot >= c.dc); e.sv = r.r; e.ok = ok ? 0 : 1; e.v = dg ? ok ? c.half ? Math.floor(dg.tot / 2) : 0 : dg.tot : 0; if (!ok && !auto && x.k === "h") fl.push([x, { k: "save", x: x.id, n: c.n, ty: c.ty, tot: dg ? dg.tot : 0, half: c.half, dc: c.dc, r: { d: r.d, b: r.b, adv: r.adv } }, `Рятунок від «${c.n}» провалено, ${r.tot}`]); sv.push({ n: x.k === "h" || (x.nv !== 0 && !x.hid) ? x.name : "Невідомий", id: x.id, r: r.r, b: r.b, tot: r.tot, ok: ok ? 1 : 0 }); }
         E.tg.push(e); if (c.k === "heal") { this.hit(x, dg ? dg.tot : 0); continue; }
         const [v, why] = adjust(e.v, c.ty, X); if (c.k !== "util") out.push({ id: x.id, n: x.name, v, raw: e.v, why: why || (c.k === "save" ? e.ok ? "рятунок провалено" : "врятувався" : ""), cond: e.ok ? c.cond : "" });
       }
       if (dg) this.roll(who, { ti: c.n + (c.k === "heal" ? ": лікування" : ": шкода"), tgn: T.length === 1 && (T[0].k === "h" || T[0].nv !== 0) ? T[0].name : "", hid, act: 1, dty: c.k === "heal" ? "" : c.ty, saves: sv, dc: sv.length ? c.dc : 0, svi: c.sv }, { ...dg, cr: 0 });
       else this.log({ k: "act", uid: a.uid, n: who.n, x: c.n, hid, saves: sv, dc: sv.length ? c.dc : 0, svi: c.sv });
-      this.hurt(c.n, who.n, out);
-      if (q.keep && sh) { if (q.job && q.job.conc) for (const z of [...this.objs.values()]) if (z.k === "e" && z.by === t.id && z.conc) this.objDel(z); if (this.list(t.scene, "e").length < OB.e) { const z = { id: rid(), sc: t.scene, k: "e", by: t.id, n: c.n, st: c.st, own: c.own, sh, o, a: pt || [o[0], o[1] + 1], fol: c.self && sh.k === "sph" ? 1 : 0, conc: q.job && q.job.conc ? 1 : 0, rn: this.st.fight && q.rounds ? this.st.fight.r + int(q.rounds, 1, 600, 10) : 0, at: Date.now() }; this.saveObj(z); this.ob(z); } }
+      const zi = q.keep && sh ? rid() : ""; const pid = this.hurt(c.n, who.n, out, zi); if (pid) for (const [x, q, s] of fl) this.offer(x.ref, { ...q, pid }, s);
+      if (q.keep && sh) { if (q.job && q.job.conc) for (const z of [...this.objs.values()]) if (z.k === "e" && z.by === t.id && z.conc) this.fade(z, 1); if (this.list(t.scene, "e").length < OB.e) { const z = { id: zi, sc: t.scene, k: "e", by: t.id, n: c.n, st: c.st, own: c.own, sh, o, a: pt || [o[0], o[1] + 1], fol: c.self && sh.k === "sph" ? 1 : 0, conc: q.job && q.job.conc ? 1 : 0, cs: str(q.job && q.job.conc, 60), tc: [], d: str(q.dur, 60), fr: this.st.fight && this.st.fight.sc === t.scene ? this.st.fight.r : 0, at: Date.now() }; this.saveObj(z); this.ob(z); } }
     }
     send();
   }
@@ -384,14 +428,22 @@ export class Table extends DurableObject {
       case "roll": {
         if (!okk("dice")) return; const s = Array.isArray(d.d) ? d.d.slice(0, 8).map(([f, n]) => [[4, 6, 8, 10, 12, 20, 100].includes(+f) ? +f : 20, int(n, 1, 20, 1)]) : [], b = int(d.b, -30, 60, 0), m = int(d.adv, -1, 1, 0); if (!s.length) return;
         const t = d.id && this.toks.get(d.id); let R; if (s.length === 1 && s[0][0] === 20 && s[0][1] === 1) R = this.d20(b, m); else { const l = []; let tot = b; for (const [f, n] of s) for (let i = 0; i < n && l.length < 40; i++) { const v = die(f); l.push([f, v]); tot += v; } R = { d: l, b, tot, cr: 0 }; }
-        this.roll({ n: t && (dm || this.owns(a, t)) ? t.name : a.n, uid: a.uid, sk: str(d.sk, 20) }, { ti: str(d.ti, 80), hid: dm && d.hid ? 1 : 0 }, R); return;
+        this.roll({ n: t && (dm || this.owns(a, t)) ? t.name : a.n, uid: a.uid, sk: str(d.sk, 20) }, { ti: str(d.ti, 80), hid: dm && d.hid ? 1 : 0 }, R); if (t && t.k === "h" && (dm || this.owns(a, t)) && R.d[0][0] === 20 && "adv" in R && R.cr !== 20) this.offer(t.ref, { k: "roll", ti: str(d.ti, 80), hid: dm && d.hid ? 1 : 0, r: { d: R.d, b: R.b, adv: R.adv } }, `${str(d.ti, 80)}: ${R.tot}`); return;
+      }
+      case "re": case "hd": case "hdend": {
+        const h = str(d.h, 40), H = this.st.hs[h]; if (!H || !(dm || a.h.includes(h) || a.h.includes("*")) || a.uid === "preview") return;
+        if (d.t === "re") return this.redo(h, H, a, no); if (!this.st.rest[h]) return no("Відпочинок уже завершено");
+        if (d.t === "hdend") { delete this.st.rest[h]; this.resting(); this.log({ k: "sys", x: `${this.hn(h)}: короткий відпочинок завершено` }); return; }
+        const [f, c, n] = H.hd || [8, 0, 0]; if (!n) return no("Кістки хітів скінчилися"); if (H.hp >= H.max) return no("Хіти вже повні"); if (H.hp <= 0) return no("Герой без тями");
+        const r = die(f), g = Math.max(1, r + c); H.hp = Math.min(H.max, H.hp + g); H.hd = [f, c, n - 1]; this.put("hs"); this.each(() => ({ t: "hs", hs: this.st.hs })); this.job(h, "hd", { v: g });
+        this.roll({ n: this.hn(h), uid: a.uid, sk: str(d.sk, 20) }, { ti: "Кістка хітів", res: `тепер ${H.hp} з ${H.max} хітів` }, { d: [[f, r]], b: c, tot: g, cr: 0 }); return;
       }
       case "draw": { // лінія олівцем
         if (!okk("draw")) return; const sc = this.sceneOf(a), id = str(d.id, 24), p = Array.isArray(d.p) ? d.p.slice(0, 1200).map(v => +cell(v).toFixed(2)) : []; if (!/^[\w-]{6,24}$/.test(id) || p.length < 2) return;
         if (!d.end) { this.each(b => this.sceneOf(b) === sc ? { t: "ink", id, c: int(d.c, 0, 9, 0), p } : null, ws); return; } const o0 = this.objs.get(id); if (o0) return; if (this.list(sc, "s").length > OB.s) return no("Забагато малюнків. Зітріть старі."); const o = { id, sc, k: "s", by: a.uid, c: int(d.c, 0, 9, 0), p }; this.saveObj(o); this.ob(o); return;
       }
       case "rub": { const sc = this.sceneOf(a); if (!okk("draw")) return; for (const o of [...this.objs.values()]) if (o.k === "s" && o.sc === sc && (d.all ? dm || o.by === a.uid : o.id === d.id && (dm || o.by === a.uid))) this.objDel(o); return; }
-      case "eoff": { const o = this.objs.get(d.id), t = o && this.toks.get(o.by); if (o && o.k === "e" && (dm || (t && this.owns(a, t)))) this.objDel(o); return; }
+      case "eoff": { const o = this.objs.get(d.id); if (o && o.k === "e" && dm) this.fade(o); return; }
       case "light": { // запалити або погасити своє світло
         const t = this.toks.get(d.id); if (!t || !okk("act") || !(dm || (t.scene === this.sceneOf(a) && this.owns(a, t)))) return; if (d.lt) t.lt = [num(d.lt[0], 0, 24, 4), num(d.lt[1], 0, 24, 4), str(d.lt[2], 10)]; else delete t.lt; if (d.lt && d.take && t.k === "h") this.job(t.ref, "use", { use: { take: str(d.take, 80) } }); this.saveTok(t); this.dirty(); this.tok(t); this.sight(t.scene); return;
       }
@@ -425,7 +477,7 @@ export class Table extends DurableObject {
         if (!o && [...this.notes.values()].filter(n => n.own === own).length >= 300) return no("Забагато записів"); const n = { id: o ? o.id : rid(), own: o ? o.own : own, uid: o ? o.uid : a.uid, by: o ? o.by : a.n, ti: str(d.ti, 120), x: str(d.x, 20000), at: Date.now(), ed: o && o.uid !== a.uid ? a.n : "" }; this.notes.set(n.id, n); this.sql.exec("INSERT OR REPLACE INTO notes VALUES(?,?,?)", n.id, n.own, JSON.stringify(n)); this.each(b => n.own === "*" || n.own === b.uid ? { t: "note", o: n } : null); return;
       }
       case "hs": { // короткий лист героя: хіти, КБ, рятунки, зір
-        const l = Array.isArray(d.l) ? d.l.slice(0, 20) : []; let ch = 0, eye = 0; for (const q of l) { const id = str(q.id, 40); if (!dm && !(a.h.includes(id) || a.h.includes("*"))) continue; const o = { n: str(q.n, 60), hp: int(q.hp, 0, 9999, 0), max: int(q.max, 0, 9999, 0), ac: int(q.ac, 0, 60, 10), ini: int(q.ini, -20, 40, 0), spd: int(q.spd, 0, 500, 30), sv: ids(q.sv, 6).map(v => int(v, -20, 40, 0)), res: ids(q.res, 13), imm: ids(q.imm, 13), vul: ids(q.vul, 13), day: int(q.day, 1, 60, DAY), dark: int(q.dark, 0, 60, 0), conds: ids(q.conds, 20), conc: str(q.conc, 60), exh: int(q.exh, 0, 6, 0), cp: q.cp == null ? null : int(q.cp, 0, 1e9, 0), ds: q.ds ? { s: int(q.ds.s, 0, 3, 0), f: int(q.ds.f, 0, 3, 0), st: q.ds.st ? 1 : 0 } : null }, p = this.st.hs[id]; if (JSON.stringify(o) === JSON.stringify(p)) continue; if (!p || p.day !== o.day || p.dark !== o.dark || p.conds.includes("blinded") !== o.conds.includes("blinded")) eye = 1; if (p && p.conc && p.conc !== o.conc) for (const t of this.toks.values()) if (t.k === "h" && t.ref === id) for (const z of [...this.objs.values()]) if (z.k === "e" && z.by === t.id && z.conc) this.objDel(z); this.st.hs[id] = o; ch = 1; }
+        const l = Array.isArray(d.l) ? d.l.slice(0, 20) : []; let ch = 0, eye = 0; for (const q of l) { const id = str(q.id, 40); if (!dm && !(a.h.includes(id) || a.h.includes("*"))) continue; const o = { n: str(q.n, 60), hp: int(q.hp, 0, 9999, 0), max: int(q.max, 0, 9999, 0), ac: int(q.ac, 0, 60, 10), ini: int(q.ini, -20, 40, 0), spd: int(q.spd, 0, 500, 30), sv: ids(q.sv, 6).map(v => int(v, -20, 40, 0)), res: ids(q.res, 13), imm: ids(q.imm, 13), vul: ids(q.vul, 13), day: int(q.day, 1, 60, DAY), dark: int(q.dark, 0, 60, 0), conds: ids(q.conds, 20), conc: str(q.conc, 60), exh: int(q.exh, 0, 6, 0), insp: q.insp ? 1 : 0, hd: Array.isArray(q.hd) ? [int(q.hd[0], 4, 12, 8), int(q.hd[1], -5, 10, 0), int(q.hd[2], 0, 20, 0)] : null, cp: q.cp == null ? null : int(q.cp, 0, 1e9, 0), ds: q.ds ? { s: int(q.ds.s, 0, 3, 0), f: int(q.ds.f, 0, 3, 0), st: q.ds.st ? 1 : 0 } : null }, p = this.st.hs[id]; if (JSON.stringify(o) === JSON.stringify(p)) continue; if (!p || p.day !== o.day || p.dark !== o.dark || p.conds.includes("blinded") !== o.conds.includes("blinded")) eye = 1; if (p && p.conc && p.conc !== o.conc) for (const t of this.toks.values()) if (t.k === "h" && t.ref === id) for (const z of [...this.objs.values()]) if (z.k === "e" && z.by === t.id && z.conc && z.cs !== o.conc) this.fade(z); this.st.hs[id] = o; ch = 1; }
         if (ch) { this.put("hs"); this.each(() => ({ t: "hs", hs: this.st.hs })); } if (eye) for (const sc of this.scenes.keys()) if (this.viewers(sc).length) this.sight(sc); return;
       }
       case "jok": { const i = this.st.jobs.findIndex(j => j.id === d.id); if (i < 0) return; const j = this.st.jobs[i]; if (!dm && !(a.h.includes(j.hero) || a.h.includes("*"))) return; this.st.jobs.splice(i, 1); this.put("jobs"); if (!d.ok && j.back) { const t = this.toks.get(j.back.id), x = t && t.shop && t.shop.it.find(y => y.i === j.back.i); if (x && x.q != null) { x.q += j.back.q; this.saveTok(t); this.wares(t); } this.log({ k: "sys", x: `Покупка не відбулася: ${str(d.e, 80) || "не вистачило монет"}` }); } this.runJobs(); return; }
@@ -488,13 +540,14 @@ export class Table extends DurableObject {
           this.saveObj(o); out.push(o); }
         this.dirty(); for (const o of out) this.ob(o); if (out.length) this.sight(sc); if (d.r) ws.send(JSON.stringify({ t: "made", r: d.r, l: out.map(o => o.id) })); return 1;
       }
-      case "obd": { const l = d.all ? [...this.objs.values()].filter(o => o.sc === sc && o.k === d.all) : ids(d.l, 400).map(i => this.objs.get(i)).filter(Boolean); for (const o of l) this.objDel(o); this.dirty(); this.sight(sc); return 1; }
+      case "obd": { const l = d.all ? [...this.objs.values()].filter(o => o.sc === sc && o.k === d.all) : ids(d.l, 400).map(i => this.objs.get(i)).filter(Boolean); for (const o of l) o.k === "e" ? this.fade(o, 1) : this.objDel(o); this.dirty(); this.sight(sc); return 1; }
       case "pause": this.st.pause = d.v ? 1 : 0; this.put("pause"); this.each(() => ({ t: "pause", v: this.st.pause })); return 1;
       case "fight": if (d.on) this.begin(ids(d.l, 60), sc); else { this.st.fight = null; this.fsend(); this.log({ k: "sys", x: "Бій завершено" }); } return 1;
       case "fadd": { const f = this.st.fight, t = this.toks.get(d.id); if (!f || !t || f.l.some(e => e.id === t.id)) return 1; const cur = f.l[f.i], b = Math.round(this.who1(t).ini || 0), v = die(20) + b; f.l.push({ id: t.id, n: t.name || "?", v, z: b, a: 0, b: 0, x: 0, mv: 0, k: 0 }); f.l.sort((p, q) => q.v - p.v || q.z - p.z); f.i = f.l.indexOf(cur); this.fsend(); return 1; }
       case "fset": { const f = this.st.fight, e = f && f.l.find(q => q.id === d.id); if (!e) return 1; const cur = f.l[f.i]; if ("v" in d) { e.v = int(d.v, -20, 60, e.v); f.l.sort((p, q) => q.v - p.v || q.z - p.z); f.i = f.l.indexOf(cur); } if (d.reset) Object.assign(e, { a: 0, b: 0, x: 0, mv: 0, k: 0 }); if (d.go) { f.i = f.l.indexOf(e); this.turn(); return 1; } if (d.rm && f.l.length > 1) { const i = f.l.indexOf(e); f.l.splice(i, 1); if (i < f.i) f.i--; else if (e === cur) { f.i = i % f.l.length; this.turn(); return 1; } } this.fsend(); return 1; }
-      case "apply": { const i = this.st.pend.findIndex(p => p.id === d.id); if (i < 0) return 1; const p = this.st.pend[i]; this.st.pend.splice(i, 1); this.put("pend"); if (!d.no) for (const x of p.l) { const t = this.toks.get(x.id), q = (d.l || []).find(y => y.id === x.id) || {}; if (t && !q.skip) this.hit(t, -int(q.v ?? x.v, 0, 9999, 0), q.nc ? "" : x.cond); } this.pend(); return 1; }
-      case "give": { for (const h of ids(d.h, 20)) this.job(h, "give", { items: (d.items || []).slice(0, 30).map(x => ({ n: str(x.n, 80), q: int(x.q, 1, 9999, 1), w: x.w ?? null })), gold: int(d.gold, -1e8, 1e8, 0), src: "Майстер" }); return 1; }
+      case "apply": { const i = this.st.pend.findIndex(p => p.id === d.id); if (i < 0) return 1; const p = this.st.pend[i]; this.st.pend.splice(i, 1); this.put("pend"); if (!d.no) for (const x of p.l) { const t = this.toks.get(x.id), q = (d.l || []).find(y => y.id === x.id) || {}; if (t && !q.skip && !q.nc && x.cond && p.z) { const z = this.objs.get(p.z), had = (t.k === "h" ? (this.st.hs[t.ref] || {}).conds || [] : t.conds || []).includes(x.cond); if (z && !had) { z.tc = [...(z.tc || []), [t.id, x.cond]]; this.saveObj(z); } } if (t && !q.skip) this.hit(t, -int(q.v ?? x.v, 0, 9999, 0), q.nc ? "" : x.cond); } this.pend(); return 1; }
+      case "camp": this.camp(d, no); return 1;
+      case "give": { const gn = (d.items || []).slice(0, 30).map(x => `${str(x.n, 80)}${+x.q > 1 ? " ×" + int(x.q, 1, 9999, 1) : ""}`), gg = int(d.gold, -1e8, 1e8, 0); if (gn.length || gg) this.log({ k: "sys", x: `${ids(d.h, 20).map(h => this.hn(h)).join(", ")}: ${[gn.join(", "), gg ? (gg > 0 ? "+" : "−") + this.cash(Math.abs(gg)) : ""].filter(Boolean).join(", ")}` }); for (const h of ids(d.h, 20)) this.job(h, "give", { items: (d.items || []).slice(0, 30).map(x => ({ n: str(x.n, 80), q: int(x.q, 1, 9999, 1), w: x.w ?? null })), gold: int(d.gold, -1e8, 1e8, 0), src: "Майстер" }); return 1; }
       case "perm": { const u = str(d.uid, 130), o = this.st.perms[u] ||= {}; if (RIGHTS.includes(d.k)) { if (d.v == null) delete o[d.k]; else o[d.k] = d.v ? 1 : 0; } this.put("perms"); this.dmInfo(); this.each(b => b.r === "dm" ? null : { t: "may", may: this.rights(b) }); return 1; }
       case "ps": { const u = str(d.uid, 130); if (d.sc && this.scenes.has(d.sc)) this.st.ps[u] = d.sc; else delete this.st.ps[u]; this.put("ps"); this.dmInfo(); this.each((b, w) => b.uid === u ? this.hello(w) : null); this.sight(d.sc || this.meta("active")); return 1; }
       case "block": { const u = str(d.uid, 130); if (d.v) this.st.blocked[u] = 1; else delete this.st.blocked[u]; this.put("blocked"); this.dmInfo(); if (d.v) for (const w of this.ctx.getWebSockets()) if (this.at(w).uid === u) w.close(4003, "blocked"); return 1; }
