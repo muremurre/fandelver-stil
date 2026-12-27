@@ -1,7 +1,7 @@
 // Сервер ігрового стола. Один об'єкт Table тримає всі сцени, карти, токени й туман.
 // Правила (зір, шлях, влучання, рятунки, черга, права, пауза) рахує цей сервер. Вхід перевіряє Firestore сайту: хто може читати dm/, той майстер; хто має свій запис у keys/, той гравець.
 import { DurableObject } from "cloudflare:workers";
-import { DAY, FAILS, stopsSight, stopsMove, clear, sightPoly, cellIn, findPath, gap, mid, hitBy, tokCells, adjust, parseDice, atkMode, DT } from "./common.js";
+import { DAY, FAILS, stopsSight, stopsMove, climbs, steps, clear, sightPoly, cellIn, findPath, gap, mid, hitBy, tokCells, adjust, parseDice, atkMode, DT } from "./common.js";
 
 const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization,content-type", "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-max-age": "86400" };
 const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { ...CORS, "content-type": "application/json", "cache-control": "no-store" } });
@@ -180,7 +180,7 @@ export class Table extends DurableObject {
   /* ---------- зір загону ---------- */
   live(sc) { const s = this.scenes.get(sc); return s && s.vis !== 0; }
   list(sc, k) { const o = []; for (const q of this.objs.values()) if (q.sc === sc && q.k === k) o.push(q); return o.map(q => k === "w" ? { a: q.a, k: q.w, o: q.o, id: q.id } : q); }
-  walls(sc, mv) { const c = this.wc ||= new Map(), k = sc + (mv ? "|m" : ""); if (!c.has(k)) c.set(k, this.list(sc, "w").filter(mv ? stopsMove : stopsSight)); return c.get(k); }
+  walls(sc, mv) { const c = this.wc ||= new Map(), k = sc + (mv ? "|m" : ""); if (!c.has(k)) { const l = this.list(sc, "w"), r = l.filter(mv ? stopsMove : stopsSight); if (mv) r.soft = l.filter(climbs); c.set(k, r); } return c.get(k); }
   dirty() { this.ver++; this.vc.clear(); this.wc = null; this.lc = null; }
   eyes(t) { const h = t.k === "h" ? this.st.hs[t.ref] || {} : {}, bl = (t.conds || h.conds || []).includes("blinded"); return bl ? [1, 1] : [t.dd ?? h.day ?? DAY, t.dn ?? h.dark ?? 0]; }
   viewers(sc) { return [...this.toks.values()].filter(t => t.scene === sc && (t.k === "h" || (t.own || []).length)); }
@@ -251,6 +251,7 @@ export class Table extends DurableObject {
     if (o.k !== "w") return true; const [x1, y1, x2, y2] = o.a, n = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1) * 1.5));
     for (let i = 0; i <= n; i++) { const x = x1 + (x2 - x1) * i / n, y = y1 + (y2 - y1) * i / n; for (const [e, f] of [[.4, .4], [-.4, .4], [.4, -.4], [-.4, -.4]]) if (this.was(o.sc, Math.floor(x + e), Math.floor(y + f))) return true; } return false;
   }
+  shownOb(a, o) { return this.sceneOf(a) === o.sc && this.obSee(a, o); }
   // нові для цього гравця стіни
   news(ws, a) { let S = this.sent.get(ws); if (!S) this.sent.set(ws, S = new Set()); const sc = this.sceneOf(a), o = []; for (const q of this.objs.values()) if (q.sc === sc && q.k === "w" && !S.has(q.id) && this.obSee(a, q)) { S.add(q.id); o.push(q); } return o; }
   hello(ws) {
@@ -329,7 +330,7 @@ export class Table extends DurableObject {
   use(a, t, u) { if ((this.scenes.get(t.scene) || {}).tr && !this.st.tf[a.uid]) { if (u.conc) this.job(t.ref, "use", { use: { conc: u.conc } }); return; } this.job(t.ref, "use", { use: u }); }
   train(sc, on) {
     const s = { ...this.scenes.get(sc) }; if (on) s.tr = 1; else delete s.tr; this.saveScene(sc, s); if (!on) { this.sql.exec("DELETE FROM meta WHERE k=?", "tb:" + sc); return; }
-    const T = [...this.toks.values()].filter(t => t.scene === sc), D = [...this.objs.values()].filter(o => o.sc === sc && o.k === "w" && o.w === "d");
+    const T = [...this.toks.values()].filter(t => t.scene === sc), D = [...this.objs.values()].filter(o => o.sc === sc && o.k === "w" && (o.w === "d" || o.w === "n"));
     this.meta("tb:" + sc, JSON.stringify({ t: T.filter(t => t.k !== "h").map(t => ({ ...t, ...(t.max > 0 ? { hp: t.max } : {}), conds: [], op: 0 })), h: T.filter(t => t.k === "h" && t.ref !== TS).map(t => [t.id, t.x, t.y]), d: D.map(o => [o.id, o.o || 0, o.lk || 0]) }));
   }
   settle(p, d) { for (const x of p.l) { const t = this.toks.get(x.id), q = (d.l || []).find(y => y.id === x.id) || {}; if (t && !q.skip && !q.nc && x.cond && p.z) { const z = this.objs.get(p.z), had = (t.k === "h" ? (this.st.hs[t.ref] || {}).conds || [] : t.conds || []).includes(x.cond); if (z && !had) { z.tc = [...(z.tc || []), [t.id, x.cond]]; this.saveObj(z); } } if (t && !q.skip) this.hit(t, -int(q.v ?? x.v, 0, 9999, 0), q.nc ? "" : x.cond); } }
@@ -448,7 +449,7 @@ export class Table extends DurableObject {
     if (t.k === "c") { if (!dm) return back(); t.x = x; t.y = y; this.saveTok(t); return this.tok(t); }
     let max = 60; if (!dm) { const h = this.who1(t); if (t.k === "h" && h.hp <= 0) return back("Герой без тями"); if (e) { if (f.l[f.i] !== e) return back("Зараз не ваш хід"); max = this.speed(t) * (1 + (e.d || 0)) - e.mv; if (max <= 0) return back("Рух на цей хід вичерпано"); } }
     let P = d.jump && dm ? null : findPath(this.walls(sc, 1), t.s || 1, t.x, t.y, x, y, max, this.spot(sc, Math.floor(t.x), Math.floor(t.y)) ? (i, j) => this.spot(sc, i, j) : null); if (!P && !dm) return back(e ? `Не дістатися: лишилося ${max * 5} фт руху` : "Туди немає проходу"); if (!P) P = [[t.x, t.y], [x, y]];
-    const old = { ...t }, eye = this.live(sc) && (t.k === "h" || (t.own || []).length), F = []; if (t.lt) this.dirty(); if (e) { e.mv += P.length - 1; this.fsend(); }
+    const old = { ...t }, eye = this.live(sc) && (t.k === "h" || (t.own || []).length), F = []; if (t.lt) this.dirty(); if (e) { e.mv += steps(P); this.fsend(); }
     const jump = P.length === 2 && Math.max(Math.abs(P[1][0] - P[0][0]), Math.abs(P[1][1] - P[0][1])) > 1.5; if (eye && !jump) { const n = P.length > 30 ? 2 : 1; for (let i = 1; i < P.length - 1; i += n) for (const r of this.learn(sc, this.sightFrom(t, P[i][0], P[i][1]))) F.push([i, ...r]); }
     [t.x, t.y] = P[P.length - 1]; const L = P[P.length - 2]; if (t.k !== "h" && (L[0] !== t.x || L[1] !== t.y)) t.r = Math.round(Math.atan2(t.y - L[1], t.x - L[0]) * 180 / Math.PI - 90); if (t.lt) this.dirty(); this.saveTok(t);
     if (this.live(sc)) for (const S of eye && !t.lt ? [this.sightFrom(t, t.x, t.y)] : t.lt ? this.look(sc) : []) for (const r of this.learn(sc, S)) F.push([P.length - 1, ...r]);
@@ -506,6 +507,25 @@ export class Table extends DurableObject {
       case "light": { // запалити або погасити своє світло
         const t = this.toks.get(d.id); if (!t || !okk("act") || !(dm || (t.scene === this.sceneOf(a) && this.owns(a, t)))) return; if (d.lt) t.lt = [num(d.lt[0], 0, 24, 4), num(d.lt[1], 0, 24, 4), str(d.lt[2], 10)]; else delete t.lt; if (d.lt && d.take && t.k === "h") this.use(a, t, { take: str(d.take, 80) }); this.saveTok(t); this.dirty(); this.tok(t); this.sight(t.scene); return;
       }
+      case "win": { // вікно: do = open | shut | climb | break; ґрати (lk) не пускають
+        const o = this.objs.get(d.id), D = str(d.do, 8); if (!o || o.k !== "w" || o.w !== "n") return; const [x1, y1, x2, y2] = o.a, L = Math.hypot(x2 - x1, y2 - y1) || 1;
+        const at = t => { const [x, y] = mid(t), u = Math.max(0, Math.min(1, ((x - x1) * (x2 - x1) + (y - y1) * (y2 - y1)) / L / L)), p = [x1 + u * (x2 - x1), y1 + u * (y2 - y1)]; return [Math.hypot(x - p[0], y - p[1]), p]; }, put = v => { o.o = v; this.saveObj(o); this.dirty(); this.ob(o); };
+        const S = [...this.toks.values()].filter(t => t.scene === o.sc && ["h", "f", "n"].includes(t.k) && this.owns(a, t) && this.hp(t)[0] > 0 && at(t)[0] < .85 + t.s / 2), t = S.find(x => x.id === d.tk) || S[0];
+        if (dm && (D === "open" || D === "shut" || D === "break")) { if (o.lk && D !== "shut") return no("На вікні ґрати"); if (D === "break" && o.o !== 2) this.log({ k: "sys", x: "Дзенькіт скла: вікно вибито" }); put(D === "shut" ? 0 : D === "break" ? 2 : 1); return; }
+        if (dm || !this.shownOb(a, o)) return; if (!t) return no("Підійдіть до вікна впритул"); if (o.lk) return no("На вікні ґрати: не пролізти й не вибити");
+        if (D === "shut" || D === "open") { if (!okk("move")) return; if (o.o === 2) return no("Вікно вибите"); put(D === "open" ? 1 : 0); return; }
+        if (D === "break") {
+          if (!okk("act") || o.o === 2) return; const er = this.spend(a, t, "a"); if (er) return no(er); const h = this.who1(t), r = this.d20((t.k === "h" ? h.str : (h.sv || [])[0]) || 0, (h.conds || t.conds || []).includes("poisoned") ? -1 : 0), y = r.tot >= 10;
+          this.roll({ n: this.known(t) ? t.name : "Невідомий", uid: a.uid, sk: str(d.sk, 20) }, { ti: "Вибиває вікно: Сила", res: y ? "вибито" : "не піддалося", act: 1 }, r); if (y) { put(2); this.log({ k: "sys", x: `Дзенькіт скла: ${this.known(t) ? t.name : "хтось"} вибиває вікно` }); } return;
+        }
+        if (D === "climb") {
+          if (!okk("move")) return; if (t.s > 1) return no("Завеликий для цього вікна"); const [c, p] = [mid(t), at(t)[1]]; let nx = -(y2 - y1) / L, ny = (x2 - x1) / L; if (nx * (p[0] - c[0]) + ny * (p[1] - c[1]) < 0) { nx = -nx; ny = -ny; }
+          // трохи відступаємо від кута, щоб опинитися саме за вікном, а не за стіною
+          const u = Math.max(Math.min(.5, L / 2), Math.min(L - Math.min(.5, L / 2), Math.hypot(p[0] - x1, p[1] - y1))), qx = x1 + (x2 - x1) * u / L, qy = y1 + (y2 - y1) * u / L, was = o.o, X = t.x, Y = t.y; if (!was) put(1);
+          this.move(ws, a, { id: t.id, x: Math.floor(qx + nx * .5 + 1e-6) + (t.s < 1 ? .5 - t.s / 2 : 0), y: Math.floor(qy + ny * .5 + 1e-6) + (t.s < 1 ? .5 - t.s / 2 : 0) }, no); const z = this.toks.get(t.id); if (!was && z && z.x === X && z.y === Y) put(0); return;
+        }
+        return;
+      }
       case "door": {
         const o = this.objs.get(d.id); if (!o || o.k !== "w" || o.w !== "d") return; if (!dm) { if (!okk("move")) return; const [x1, y1, x2, y2] = o.a, n = [...this.toks.values()].some(t => t.scene === o.sc && this.owns(a, t) && this.hp(t)[0] > 0 && (() => { const [x, y] = mid(t), l = Math.hypot(x2 - x1, y2 - y1) || 1, u = Math.max(0, Math.min(1, ((x - x1) * (x2 - x1) + (y - y1) * (y2 - y1)) / l / l)); return Math.hypot(x - x1 - u * (x2 - x1), y - y1 - u * (y2 - y1)) < .85 + t.s / 2; })()); if (!n) return no("Підійдіть до дверей упритул"); if (o.lk) return no("Двері замкнено"); }
         o.o = o.o ? 0 : 1; this.saveObj(o); this.dirty(); this.ob(o); this.sight(o.sc); return;
@@ -536,7 +556,7 @@ export class Table extends DurableObject {
         if (!o && [...this.notes.values()].filter(n => n.own === own).length >= 300) return no("Забагато записів"); const n = { id: o ? o.id : rid(), own: o ? o.own : own, uid: o ? o.uid : a.uid, by: o ? o.by : a.n, ti: str(d.ti, 120), x: str(d.x, 20000), at: Date.now(), ed: o && o.uid !== a.uid ? a.n : "" }; this.notes.set(n.id, n); this.sql.exec("INSERT OR REPLACE INTO notes VALUES(?,?,?)", n.id, n.own, JSON.stringify(n)); this.each(b => n.own === "*" || n.own === b.uid ? { t: "note", o: n } : null); return;
       }
       case "hs": { // короткий лист героя: хіти, КБ, рятунки, зір
-        const l = Array.isArray(d.l) ? d.l.slice(0, 20) : []; let ch = 0, eye = 0; for (const q of l) { const id = str(q.id, 40); if (!dm && !(a.h.includes(id) || a.h.includes("*"))) continue; const o = { n: str(q.n, 60), hp: int(q.hp, 0, 9999, 0), max: int(q.max, 0, 9999, 0), ac: int(q.ac, 0, 60, 10), ini: int(q.ini, -20, 40, 0), spd: int(q.spd, 0, 500, 30), sv: ids(q.sv, 6).map(v => int(v, -20, 40, 0)), res: ids(q.res, 13), imm: ids(q.imm, 13), vul: ids(q.vul, 13), day: int(q.day, 1, 60, DAY), dark: int(q.dark, 0, 60, 0), conds: ids(q.conds, 20), conc: str(q.conc, 60), exh: int(q.exh, 0, 6, 0), insp: q.insp ? 1 : 0, hd: Array.isArray(q.hd) ? [int(q.hd[0], 4, 12, 8), int(q.hd[1], -5, 10, 0), int(q.hd[2], 0, 20, 0)] : null, cp: q.cp == null ? null : int(q.cp, 0, 1e9, 0), ds: q.ds ? { s: int(q.ds.s, 0, 3, 0), f: int(q.ds.f, 0, 3, 0), st: q.ds.st ? 1 : 0 } : null }, p = this.st.hs[id]; if (JSON.stringify(o) === JSON.stringify(p)) continue; if (!p || p.day !== o.day || p.dark !== o.dark || p.conds.includes("blinded") !== o.conds.includes("blinded")) eye = 1; if (p && p.conc && p.conc !== o.conc) for (const t of this.toks.values()) if (t.k === "h" && t.ref === id) for (const z of [...this.objs.values()]) if (z.k === "e" && z.by === t.id && z.conc && z.cs !== o.conc) this.fade(z); this.st.hs[id] = o; ch = 1; }
+        const l = Array.isArray(d.l) ? d.l.slice(0, 20) : []; let ch = 0, eye = 0; for (const q of l) { const id = str(q.id, 40); if (!dm && !(a.h.includes(id) || a.h.includes("*"))) continue; const o = { n: str(q.n, 60), hp: int(q.hp, 0, 9999, 0), max: int(q.max, 0, 9999, 0), ac: int(q.ac, 0, 60, 10), ini: int(q.ini, -20, 40, 0), spd: int(q.spd, 0, 500, 30), sv: ids(q.sv, 6).map(v => int(v, -20, 40, 0)), str: int(q.str, -5, 15, 0), res: ids(q.res, 13), imm: ids(q.imm, 13), vul: ids(q.vul, 13), day: int(q.day, 1, 60, DAY), dark: int(q.dark, 0, 60, 0), conds: ids(q.conds, 20), conc: str(q.conc, 60), exh: int(q.exh, 0, 6, 0), insp: q.insp ? 1 : 0, hd: Array.isArray(q.hd) ? [int(q.hd[0], 4, 12, 8), int(q.hd[1], -5, 10, 0), int(q.hd[2], 0, 20, 0)] : null, cp: q.cp == null ? null : int(q.cp, 0, 1e9, 0), ds: q.ds ? { s: int(q.ds.s, 0, 3, 0), f: int(q.ds.f, 0, 3, 0), st: q.ds.st ? 1 : 0 } : null }, p = this.st.hs[id]; if (JSON.stringify(o) === JSON.stringify(p)) continue; if (!p || p.day !== o.day || p.dark !== o.dark || p.conds.includes("blinded") !== o.conds.includes("blinded")) eye = 1; if (p && p.conc && p.conc !== o.conc) for (const t of this.toks.values()) if (t.k === "h" && t.ref === id) for (const z of [...this.objs.values()]) if (z.k === "e" && z.by === t.id && z.conc && z.cs !== o.conc) this.fade(z); this.st.hs[id] = o; ch = 1; }
         if (ch) { this.put("hs"); this.each(() => ({ t: "hs", hs: this.st.hs })); } if (eye) for (const sc of this.scenes.keys()) if (this.viewers(sc).length) this.sight(sc); return;
       }
       case "jok": { const i = this.st.jobs.findIndex(j => j.id === d.id); if (i < 0) return; const j = this.st.jobs[i]; if (!dm && !(a.h.includes(j.hero) || a.h.includes("*"))) return; this.st.jobs.splice(i, 1); this.put("jobs"); if (!d.ok && j.back) { const t = this.toks.get(j.back.id), x = t && t.shop && t.shop.it.find(y => y.i === j.back.i); if (x && x.q != null) { x.q += j.back.q; this.saveTok(t); this.wares(t); } this.log({ k: "sys", x: `Покупка не відбулася: ${str(d.e, 80) || "не вистачило монет"}` }); } else if (!d.ok && j.drop) this.log({ k: "sys", x: `Продаж не відбувся: ${str(d.e, 80) || j.drop.n}` }); this.runJobs(); return; }
@@ -593,7 +613,7 @@ export class Table extends DurableObject {
       }
       case "ob": { // стіни, світло, приміщення
         const l = Array.isArray(d.l) ? d.l.slice(0, 300) : [], out = []; for (const q of l) { const k = { w: "w", l: "l", z: "z" }[q.k]; if (!k) continue; const old = q.id && this.objs.get(q.id); if (!old && this.list(sc, k).length >= OB[k]) { no("Забагато позначок"); break; } const o = { id: old ? old.id : rid(), sc, k };
-          if (k === "w") { o.a = (q.a || []).slice(0, 4).map(v => +cell(v).toFixed(2)); if (o.a.length < 4 || (o.a[0] === o.a[2] && o.a[1] === o.a[3])) continue; o.w = ["w", "n", "d"].includes(q.w) ? q.w : "w"; o.o = o.w === "d" && q.o ? 1 : 0; o.lk = o.w === "d" && q.lk ? 1 : 0; }
+          if (k === "w") { o.a = (q.a || []).slice(0, 4).map(v => +cell(v).toFixed(2)); if (o.a.length < 4 || (o.a[0] === o.a[2] && o.a[1] === o.a[3])) continue; o.w = ["w", "n", "d"].includes(q.w) ? q.w : "w"; o.o = o.w === "d" ? q.o ? 1 : 0 : o.w === "n" ? int(q.o, 0, 2, 0) : 0; o.lk = o.w !== "w" && q.lk ? 1 : 0; if (o.w === "n" && o.lk) o.o = 0; }
           if (k === "l") { o.x = cell(q.x); o.y = cell(q.y); o.r = num(q.r, 0, 60, 4); o.m = num(q.m, 0, 60, 4); o.y2 = ["torch", "lamp", "fire", "magic"].includes(q.y2) ? q.y2 : "torch"; o.off = q.off ? 1 : 0; }
           if (k === "z") { o.x = cell(q.x); o.y = cell(q.y); o.w = num(q.w, 1, 1000, 1); o.h = num(q.h, 1, 1000, 1); o.d = q.d ? 1 : 0; }
           this.saveObj(o); out.push(o); }

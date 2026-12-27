@@ -1,7 +1,9 @@
 // Спільні правила для сервера й сторінки: стіни, зір, шлях, області заклинань, кубики, типи шкоди.
 export const DAY = 24, FT = 5;
 export const stopsSight = w => w.k === "w" || (w.k === "d" && !w.o);
-export const stopsMove = w => w.k !== "d" || !w.o;
+// двері й вікна пускають, коли відчинені (o: 1 відчинено, 2 вікно вибито)
+export const stopsMove = w => (w.k !== "d" && w.k !== "n") || !w.o;
+export const climbs = w => w.k === "n" && !!w.o; // крізь вікно лізуть: ще 5 фт руху
 // чи перетинає відрізок a-b стіну c-d (кінці стіни трохи подовжені, щоб у кутах не було щілин)
 export function crosses(ax, ay, bx, by, w) {
   const [x1, y1, x2, y2] = w.a, rx = bx - ax, ry = by - ay, sx = x2 - x1, sy = y2 - y1, d = rx * sy - ry * sx;
@@ -38,19 +40,19 @@ export const cellIn = (P, x, y, r, cx, cy) => OFF.some(([a, b]) => inPoly(P, x, 
 export function findPath(walls, s, x0, y0, x1, y1, max = 60, on = null) {
   const h = s / 2, half = s < 1 ? .5 : 1; x1 = Math.round(x1 / half) * half; y1 = Math.round(y1 / half) * half; let sx = Math.round(x0), sy = Math.round(y0);
   const gx = Math.round(x1), gy = Math.round(y1), key = (x, y) => x * 65536 + y, cost = Math.max(Math.abs(gx - sx), Math.abs(gy - sy)); if (cost > max) return null;
-  const ws = nearW(walls, (sx + gx) / 2, (sy + gy) / 2, max + 4), G = new Map([[key(sx, sy), 0]]), from = new Map(), Q = [[]], put = (f, v) => { (Q[f] ||= []).push(v); };
+  const ws = nearW(walls, (sx + gx) / 2, (sy + gy) / 2, max + 4), soft = walls.soft || [], G = new Map([[key(sx, sy), 0]]), from = new Map(), Q = [[]], put = (f, v) => { (Q[f] ||= []).push(v); };
   put(cost, [sx, sy]); let n = 0;
   for (let f = 0; f < Q.length && f <= max; f++) while (Q[f] && Q[f].length) {
     const [x, y] = Q[f].pop(), g = G.get(key(x, y)); if (g + Math.max(Math.abs(gx - x), Math.abs(gy - y)) < f) continue; if (++n > 9000) return null;
-    if (x === gx && y === gy) { const o = [[x, y]]; let k = key(x, y); while (from.has(k)) { const p = from.get(k); o.push(p); k = key(p[0], p[1]); } o.reverse(); o[0] = [x0, y0]; if (o.length > 1) o[o.length - 1] = [x1, y1]; return o; }
+    if (x === gx && y === gy) { const o = [[x, y]]; let k = key(x, y); while (from.has(k)) { const p = from.get(k); o.push(p); k = key(p[0], p[1]); } o.reverse(); o[0] = [x0, y0]; if (o.length > 1) o[o.length - 1] = [x1, y1]; o.c = g; return o; }
     for (const [dx, dy] of [[1, 1], [1, -1], [-1, 1], [-1, -1], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      const nx = x + dx, ny = y + dy, k = key(nx, ny), c = g + 1; if (G.has(k) && G.get(k) <= c) continue; if (on && !on(nx, ny)) continue; if (!clear(ws, x + h, y + h, nx + h, ny + h)) continue;
+      const nx = x + dx, ny = y + dy, k = key(nx, ny), c = g + 1 + (soft.length && !clear(soft, x + h, y + h, nx + h, ny + h) ? 1 : 0); if (G.has(k) && G.get(k) <= c) continue; if (on && !on(nx, ny)) continue; if (!clear(ws, x + h, y + h, nx + h, ny + h)) continue;
       G.set(k, c); from.set(k, [x, y]); put(c + Math.max(Math.abs(gx - nx), Math.abs(gy - ny)), [nx, ny]);
     }
   }
   return null;
 }
-export const steps = p => p ? p.length - 1 : 0;
+export const steps = p => p ? p.c ?? p.length - 1 : 0;
 // відстань у клітинках між краями двох фігурок: 1 = поруч
 export const gap = (a, b) => { const f = (p, s, q, z) => Math.max(0, Math.ceil(q - (p + Math.max(1, s)) + 1 - 1e-6), Math.ceil(p - (q + Math.max(1, z)) + 1 - 1e-6)); return Math.max(f(a.x, a.s || 1, b.x, b.s || 1), f(a.y, a.s || 1, b.y, b.s || 1)); };
 export const mid = t => [t.x + (t.s || 1) / 2, t.y + (t.s || 1) / 2];
