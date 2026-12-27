@@ -251,11 +251,11 @@ export class Table extends DurableObject {
     if (o.k !== "w") return true; const [x1, y1, x2, y2] = o.a, n = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1) * 1.5));
     for (let i = 0; i <= n; i++) { const x = x1 + (x2 - x1) * i / n, y = y1 + (y2 - y1) * i / n; for (const [e, f] of [[.4, .4], [-.4, .4], [.4, -.4], [-.4, -.4]]) if (this.was(o.sc, Math.floor(x + e), Math.floor(y + f))) return true; } return false;
   }
-  // майстрові: хто з ворогів до 60 футів почув. tot: Скрадливість, без неї звук гучний
+  // майстрові: хто з ворогів до 60 футів почув. tot: Непомітність, без неї звук гучний
   heard(o, tot, n) {
     const x = (o.a[0] + o.a[2]) / 2, y = (o.a[1] + o.a[3]) / 2, L = [...this.toks.values()].filter(t => t.scene === o.sc && t.k === "f" && !(t.own || []).length && !(t.max > 0 && t.hp <= 0) && !(t.conds || []).some(c => FAILS.includes(c) || c === "deafened")).map(t => { const [a, b] = mid(t); return { t, d: Math.round(Math.max(Math.abs(a - x), Math.abs(b - y))) * 5, p: t.pp || 10 + ((t.sv || [])[4] || 0) }; }).filter(q => q.d <= 60).sort((a, b) => a.d - b.d);
     const H = tot == null ? L : L.filter(q => q.p > tot), w = H.slice(0, 8).map(q => `${q.t.name || "?"} (${tot == null ? "" : `уважність ${q.p}, `}${q.d} фт)`).join(", ") + (H.length > 8 ? ` і ще ${H.length - 8}` : "");
-    this.log({ k: "sys", hid: 1, x: tot == null ? H.length ? `Гуркіт могли почути: ${w}` : "Гуркіт: ворогів у межах 60 футів немає" : `${n}: Скрадливість ${tot}. ${H.length ? `Почули: ${w}` : L.length ? "Ніхто не почув" : "Ворогів у межах 60 футів немає"}` });
+    this.log({ k: "sys", hid: 1, x: tot == null ? H.length ? `Гуркіт могли почути: ${w}` : "Гуркіт: ворогів у межах 60 футів немає" : `${n}: Непомітність ${tot}. ${H.length ? `Почули: ${w}` : L.length ? "Ніхто не почув" : "Ворогів у межах 60 футів немає"}` });
   }
   shownOb(a, o) { return this.sceneOf(a) === o.sc && this.obSee(a, o); }
   // нові для цього гравця стіни
@@ -532,7 +532,7 @@ export class Table extends DurableObject {
         if (D === "shut" || D === "open") { if (!okk("move")) return; if (o.o === 2) return no(win ? "Вікно вибите" : "Двері вибито"); if (o.lk) return no("Двері замкнено"); dn(); put(D === "open" ? 1 : 0); return; }
         if (D === "quiet") {
           if (!okk("act") || o.o) return; if (o.lk) return no("Двері замкнено"); const er = this.spend(a, t, "a"); if (er) return no(er); const r = this.d20((t.k === "h" ? h.stl : (h.sv || [])[1]) || 0, adv);
-          this.roll(who, { ti: `Тихо відчиняє ${W}: Скрадливість`, act: 1 }, r); put(1); this.heard(o, r.tot, nm); return;
+          this.roll(who, { ti: `Тихо відчиняє ${W}: Непомітність`, act: 1 }, r); put(1); this.heard(o, r.tot, nm); return;
         }
         if (D === "pick") {
           if (win || !o.lk || !okk("act")) return; if (t.k !== "h" || h.thf == null) return no("Потрібні злодійські інструменти"); const er = this.spend(a, t, "a"); if (er) return no(er); const r = this.d20(h.thf, adv), y = r.tot >= (o.dc || 15);
