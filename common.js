@@ -37,7 +37,7 @@ const OFF = [[0, 0], [-.34, -.34], [.34, -.34], [-.34, .34], [.34, .34]];
 export const cellIn = (P, x, y, r, cx, cy) => OFF.some(([a, b]) => inPoly(P, x, y, r, cx + .5 + a, cy + .5 + b));
 
 // шлях по клітинках в обхід стін: [[x,y],...] разом зі стартом або null
-export function findPath(walls, s, x0, y0, x1, y1, max = 60, on = null) {
+export function findPath(walls, s, x0, y0, x1, y1, max = 60, on = null, occ = null) {
   const h = s / 2, half = s < 1 ? .5 : 1; x1 = Math.round(x1 / half) * half; y1 = Math.round(y1 / half) * half; let sx = Math.round(x0), sy = Math.round(y0);
   const gx = Math.round(x1), gy = Math.round(y1), key = (x, y) => x * 65536 + y, cost = Math.max(Math.abs(gx - sx), Math.abs(gy - sy)); if (cost > max) return null;
   const ws = nearW(walls, (sx + gx) / 2, (sy + gy) / 2, max + 4), soft = walls.soft || [], G = new Map([[key(sx, sy), 0]]), from = new Map(), Q = [[]], put = (f, v) => { (Q[f] ||= []).push(v); };
@@ -46,12 +46,23 @@ export function findPath(walls, s, x0, y0, x1, y1, max = 60, on = null) {
     const [x, y] = Q[f].pop(), g = G.get(key(x, y)); if (g + Math.max(Math.abs(gx - x), Math.abs(gy - y)) < f) continue; if (++n > 9000) return null;
     if (x === gx && y === gy) { const o = [[x, y]]; let k = key(x, y); while (from.has(k)) { const p = from.get(k); o.push(p); k = key(p[0], p[1]); } o.reverse(); o[0] = [x0, y0]; if (o.length > 1) o[o.length - 1] = [x1, y1]; o.c = g; return o; }
     for (const [dx, dy] of [[1, 1], [1, -1], [-1, 1], [-1, -1], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      const nx = x + dx, ny = y + dy, k = key(nx, ny), c = g + 1 + (soft.length && !clear(soft, x + h, y + h, nx + h, ny + h) ? 1 : 0); if (G.has(k) && G.get(k) <= c) continue; if (on && !on(nx, ny)) continue; if (!clear(ws, x + h, y + h, nx + h, ny + h)) continue;
+      const nx = x + dx, ny = y + dy, k = key(nx, ny), oc = occ ? occ.at(nx, ny) : 0; if (oc < 0) continue; const c = g + 1 + oc + (soft.length && !clear(soft, x + h, y + h, nx + h, ny + h) ? 1 : 0); if (G.has(k) && G.get(k) <= c) continue; if (on && !on(nx, ny)) continue; if (!clear(ws, x + h, y + h, nx + h, ny + h)) continue;
       G.set(k, c); from.set(k, [x, y]); put(c + Math.max(Math.abs(gx - nx), Math.abs(gy - ny)), [nx, ny]);
     }
   }
   return null;
 }
+// хто кому заважає пройти. L: живі істоти поруч [{t, inc}], inc: недієздатна
+const rank = s => s < 1 ? 0 : s >= 4 ? 5 : s >= 3 ? 4 : s >= 2 ? 3 : 2, foeSide = t => t.k === "f" && !(t.own || []).length && !t.mine;
+const over = (x, y, s, t) => x < t.x + (t.s || 1) - 1e-6 && x + s > t.x + 1e-6 && y < t.y + (t.s || 1) - 1e-6 && y + s > t.y + 1e-6;
+export function occOf(m, L) {
+  const s = m.s || 1, W = L.filter(q => q.t.id !== m.id && foeSide(q.t) !== foeSide(m) && !over(m.x, m.y, s, q.t));
+  return { // at: -1 не пройти, 1 пройти вдвічі дорожче, 0 вільно або союзник
+    at(x, y) { let r = 0; for (const { t, inc } of W) if (over(x, y, s, t)) { if (!inc && Math.abs(rank(s) - rank(t.s || 1)) < 2) return -1; r = 1; } return r; },
+    free: (x, y) => !L.some(q => q.t.id !== m.id && over(x, y, s, q.t)), who: (x, y) => (L.find(q => q.t.id !== m.id && over(x, y, s, q.t)) || {}).t };
+}
+export const helpless = c => (c || []).some(k => FAILS.includes(k) || k === "incapacitated");
+export const costOf = (P, s, soft, occ) => { let c = 0; const h = (s || 1) / 2; for (let i = 1; i < P.length; i++) c += 1 + (occ ? Math.max(0, occ.at(P[i][0], P[i][1])) : 0) + (soft && soft.length && !clear(soft, P[i - 1][0] + h, P[i - 1][1] + h, P[i][0] + h, P[i][1] + h) ? 1 : 0); return c; };
 export const steps = p => p ? p.c ?? p.length - 1 : 0;
 // відстань у клітинках між краями двох фігурок: 1 = поруч
 export const gap = (a, b) => { const f = (p, s, q, z) => Math.max(0, Math.ceil(q - (p + Math.max(1, s)) + 1 - 1e-6), Math.ceil(p - (q + Math.max(1, z)) + 1 - 1e-6)); return Math.max(f(a.x, a.s || 1, b.x, b.s || 1), f(a.y, a.s || 1, b.y, b.s || 1)); };

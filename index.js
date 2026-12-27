@@ -1,7 +1,7 @@
 // Сервер ігрового стола. Один об'єкт Table тримає всі сцени, карти, токени й туман.
 // Правила (зір, шлях, влучання, рятунки, черга, права, пауза) рахує цей сервер. Вхід перевіряє Firestore сайту: хто може читати dm/, той майстер; хто має свій запис у keys/, той гравець.
 import { DurableObject } from "cloudflare:workers";
-import { DAY, FAILS, stopsSight, stopsMove, climbs, steps, clear, sightPoly, cellIn, findPath, gap, mid, hitBy, tokCells, adjust, parseDice, atkMode, DT } from "./common.js";
+import { DAY, FAILS, stopsSight, stopsMove, climbs, steps, occOf, helpless, costOf, clear, sightPoly, cellIn, findPath, gap, mid, hitBy, tokCells, adjust, parseDice, atkMode, DT } from "./common.js";
 
 const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization,content-type", "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-max-age": "86400" };
 const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { ...CORS, "content-type": "application/json", "cache-control": "no-store" } });
@@ -234,7 +234,7 @@ export class Table extends DurableObject {
   // те, що дозволено знати гравцеві: стан без цифр, без КБ, фракції та вмісту
   face(me, t) {
     if (me.r === "dm") return t;
-    const { ref, hp, max, ac, nv, hid, name, sv, res, imm, vul, ini, fc, it, gold, shop, own, dd, dn, spd, ...o } = t, mine = this.owns(me, t) && t.k !== "h" ? 1 : 0;
+    const { ref, hp, max, ac, nv, hid, name, sv, res, imm, vul, ini, fc, it, gold, shop, own, dd, dn, spd, pp, ...o } = t, mine = this.owns(me, t) && t.k !== "h" ? 1 : 0;
     if (mine) return { ...o, ref, name, hp, max, ac, spd, mine };
     if (t.k === "h") return { ...o, ref, name };
     return { ...o, name: nv === 0 ? "" : name, stt: max > 0 ? hp <= 0 ? 3 : hp <= max / 4 ? 2 : hp < max ? 1 : 0 : undefined, dead: max > 0 && hp <= 0, shop: shop ? 1 : 0, ...(t.vhp ? { hp, max } : {}) };
@@ -250,6 +250,12 @@ export class Table extends DurableObject {
     if (a.r === "dm") return true; if (o.k === "l") return true; if (o.k === "s" || o.k === "z" || o.k === "e") return true;
     if (o.k !== "w") return true; const [x1, y1, x2, y2] = o.a, n = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1) * 1.5));
     for (let i = 0; i <= n; i++) { const x = x1 + (x2 - x1) * i / n, y = y1 + (y2 - y1) * i / n; for (const [e, f] of [[.4, .4], [-.4, .4], [.4, -.4], [-.4, -.4]]) if (this.was(o.sc, Math.floor(x + e), Math.floor(y + f))) return true; } return false;
+  }
+  // майстрові: хто з ворогів до 60 футів почув. tot: Скрадливість, без неї звук гучний
+  heard(o, tot, n) {
+    const x = (o.a[0] + o.a[2]) / 2, y = (o.a[1] + o.a[3]) / 2, L = [...this.toks.values()].filter(t => t.scene === o.sc && t.k === "f" && !(t.own || []).length && !(t.max > 0 && t.hp <= 0) && !(t.conds || []).some(c => FAILS.includes(c) || c === "deafened")).map(t => { const [a, b] = mid(t); return { t, d: Math.round(Math.max(Math.abs(a - x), Math.abs(b - y))) * 5, p: t.pp || 10 + ((t.sv || [])[4] || 0) }; }).filter(q => q.d <= 60).sort((a, b) => a.d - b.d);
+    const H = tot == null ? L : L.filter(q => q.p > tot), w = H.slice(0, 8).map(q => `${q.t.name || "?"} (${tot == null ? "" : `уважність ${q.p}, `}${q.d} фт)`).join(", ") + (H.length > 8 ? ` і ще ${H.length - 8}` : "");
+    this.log({ k: "sys", hid: 1, x: tot == null ? H.length ? `Гуркіт могли почути: ${w}` : "Гуркіт: ворогів у межах 60 футів немає" : `${n}: Скрадливість ${tot}. ${H.length ? `Почули: ${w}` : L.length ? "Ніхто не почув" : "Ворогів у межах 60 футів немає"}` });
   }
   shownOb(a, o) { return this.sceneOf(a) === o.sc && this.obSee(a, o); }
   // нові для цього гравця стіни
@@ -284,7 +290,7 @@ export class Table extends DurableObject {
   }
 
   /* ---------- бій ---------- */
-  fview(a) { const f = this.st.fight; if (!f || (a.r !== "dm" && f.sc !== this.sceneOf(a))) return null; const l = f.l.map((e, i) => { const t = this.toks.get(e.id); return !t || !this.sees(a, t) ? i === f.i ? { u: 1 } : null : { ...e, n: a.r === "dm" ? e.n : this.face(a, t).name || "Невідомий" }; }); return { r: f.r, sc: f.sc, l: l.filter(Boolean), cur: f.l[f.i] && l[f.i] && !l[f.i].u ? f.l[f.i].id : "", hid: !!(f.l[f.i] && (!l[f.i] || l[f.i].u)) }; }
+  fview(a) { const f = this.st.fight; if (!f || (a.r !== "dm" && f.sc !== this.sceneOf(a))) return null; const l = f.l.map((e, i) => { const t = this.toks.get(e.id); const { um, ...o } = e, q = um && um[um.length - 1]; return !t || !this.sees(a, t) ? i === f.i && !f.step ? { u: 1 } : null : { ...o, un: q ? q[3] ? 2 : 1 : 0, n: a.r === "dm" ? e.n : this.face(a, t).name || "Невідомий" }; }); return { r: f.r, sc: f.sc, free: f.free ? 1 : 0, ...(f.step ? { step: 1 } : {}), l: l.filter(Boolean), cur: f.step ? "" : f.l[f.i] && l[f.i] && !l[f.i].u ? f.l[f.i].id : "", hid: !f.step && !!(f.l[f.i] && (!l[f.i] || l[f.i].u)) }; }
   async alarm() {} // лишилося від відліку часу: закляття прибирає майстер
   // закляття скінчилося: область зникає, накладені нею стани теж
   fade(o, quiet) {
@@ -295,12 +301,14 @@ export class Table extends DurableObject {
   }
   fsend() { this.put("fight"); this.each(a => ({ t: "fight", f: this.fview(a) })); }
   speed(t) { const h = this.who1(t), c = t.k === "h" ? h.conds || [] : t.conds || []; if (c.some(k => ["restrained", "grappled", ...FAILS].includes(k))) return 0; return Math.floor((h.spd ?? 30) / 5); }
+  ent(t) { const f = this.st.fight; if (!f || f.sc !== t.scene) return null; let e = f.l.find(q => q.id === t.id); if (!e && f.step) f.l.push(e = { id: t.id, n: t.name || "?", v: 0, z: 0, a: 0, b: 0, x: 0, mv: 0, k: 0 }); return e || null; }
+  rounds(sc) { const l = [...this.toks.values()].filter(t => t.scene === sc && t.k === "h"); this.st.fight = { r: 1, i: 0, sc, step: 1, l: [] }; l.forEach(t => this.ent(t)); this.log({ k: "sys", x: "Покроковий режим: кожен ходить у межах своєї швидкості, доки майстер не почне наступний раунд" }); this.fsend(); }
   begin(l, sc) {
     const o = [...new Set(l)].map(id => this.toks.get(id)).filter(t => t && ["h", "f", "n"].includes(t.k)).map(t => { const h = this.who1(t), r = die(20), b = Math.round(h.ini || 0); return { id: t.id, n: t.name || "?", v: r + b, z: b + Math.random() / 9, a: 0, b: 0, x: 0, mv: 0, k: 0 }; }); if (!o.length) return;
     o.sort((a, b) => b.v - a.v || b.z - a.z); this.st.fight = { r: 1, i: 0, sc, l: o }; this.log({ k: "sys", x: "Почався бій. Ініціатива: " + o.filter(e => this.shown(this.toks.get(e.id))).map(e => `${this.known(this.toks.get(e.id)) ? e.n : "Невідомий"} ${e.v}`).join(", ") }); this.turn();
   }
   turn() {
-    const f = this.st.fight, e = f.l[f.i], t = this.toks.get(e.id); Object.assign(e, { a: 0, b: 0, x: 0, mv: 0, k: 0, d: 0 });
+    const f = this.st.fight, e = f.l[f.i], t = this.toks.get(e.id); Object.assign(e, { a: 0, b: 0, x: 0, mv: 0, k: 0, d: 0 }); delete e.um;
     if (t && t.dodge) { delete t.dodge; this.saveTok(t); this.tok(t); }
     this.fsend(); if (t && t.k === "h") { const h = this.st.hs[t.ref]; if (h && h.hp <= 0) this.death(t, h); }
   }
@@ -380,12 +388,12 @@ export class Table extends DurableObject {
     else { if (r === 1) d.f = Math.min(3, d.f + 2); else if (r >= 10) d.s++; else d.f++; if (d.s >= 3) { d.s = d.f = 0; d.st = 1; } h.ds = d; op = { ds: d }; x = d.f >= 3 ? "третій провал. Герой гине" : d.st ? "третій успіх. Стан стабільний" : r === 1 ? "натуральна 1, два провали" : r >= 10 ? `успіх (${d.s} з 3)` : `провал (${d.f} з 3)`; }
     this.put("hs"); this.job(t.ref, "ds", op); this.roll({ n: t.name, uid: "", sk: "" }, { ti: "Кидок проти смерті", res: x, death: 1, ref: t.ref }, { d: [[20, r]], b: 0, tot: r, cr: r === 20 ? 20 : r === 1 ? 1 : 0 });
   }
-  next() { const f = this.st.fight; if (!f) return; f.l = f.l.filter((e, i) => this.toks.has(e.id) || i === f.i); let n = 0; do { f.i++; if (f.i >= f.l.length) { f.i = 0; f.r++; } n++; const t = this.toks.get(f.l[f.i].id); if (t && (t.k === "h" ? !((this.st.hs[t.ref] || {}).ds?.f >= 3) : !(t.max > 0 && t.hp <= 0))) break; } while (n <= f.l.length); if (!this.toks.has(f.l[f.i].id)) { this.st.fight = null; return this.fsend(); } this.turn(); }
+  next() { const f = this.st.fight; if (!f) return; if (f.step) { f.r++; f.l = f.l.filter(e => this.toks.has(e.id)); for (const e of f.l) { Object.assign(e, { a: 0, b: 0, x: 0, mv: 0, k: 0, d: 0 }); delete e.um; const t = this.toks.get(e.id); if (t.dodge) { delete t.dodge; this.saveTok(t); this.tok(t); } } this.log({ k: "sys", x: `Раунд ${f.r}` }); return this.fsend(); } f.l = f.l.filter((e, i) => this.toks.has(e.id) || i === f.i); let n = 0; do { f.i++; if (f.i >= f.l.length) { f.i = 0; f.r++; } n++; const t = this.toks.get(f.l[f.i].id); if (t && (t.k === "h" ? !((this.st.hs[t.ref] || {}).ds?.f >= 3) : !(t.max > 0 && t.hp <= 0))) break; } while (n <= f.l.length); if (!this.toks.has(f.l[f.i].id)) { this.st.fight = null; return this.fsend(); } this.turn(); }
   // чи дозволяє черга; майстра не зупиняємо, але витрачене позначаємо
   spend(a, t, cost, na) {
     const f = this.st.fight, dm = a.r === "dm", h = this.who1(t);
     if (!dm && t.k === "h" && h.hp <= 0) return "Герой без тями"; if (!dm && (h.conds || t.conds || []).some(c => [...FAILS, "incapacitated"].includes(c)) && cost !== "f") return "Герой не може діяти через свій стан";
-    if (!f || cost === "f") return ""; const e = f.l.find(q => q.id === t.id); if (!e) return ""; const mine = f.l[f.i] === e;
+    if (!f || cost === "f" || f.sc !== t.scene) return ""; const e = this.ent(t); if (!e) return dm || f.free ? "" : "Вас немає в черзі бою"; const mine = f.step || f.l[f.i] === e; delete e.um;
     if (cost === "r") { if (e.x && !dm) return "Реакцію вже використано"; e.x = 1; }
     else { if (!mine && !dm) return "Зараз не ваш хід"; if (cost === "b") { if (e.b && !dm) return "Бонусну дію вже використано"; e.b = 1; } else if (na && e.k > 0) e.k--; else { if (e.a && !dm) return "Дію вже використано"; e.a = 1; e.k = na ? na - 1 : 0; } }
     this.fsend(); return "";
@@ -445,14 +453,20 @@ export class Table extends DurableObject {
   move(ws, a, d, no) {
     const t = this.toks.get(d.id), dm = a.r === "dm", back = e => { if (t) ws.send(JSON.stringify({ t: "tok", o: this.face(a, t), back: 1 })); if (e) no(e); };
     if (!t || !(dm || (t.scene === this.sceneOf(a) && this.owns(a, t)))) return back("Цей токен не ваш"); if (!this.may(a, "move")) return back(this.st.pause ? "Гру зупинено" : "Майстер вимкнув вам рух");
-    const x = cell(d.x, t.x), y = cell(d.y, t.y), sc = t.scene, f = this.st.fight, e = f && f.l.find(q => q.id === t.id); if (x === t.x && y === t.y) return back();
+    const x = cell(d.x, t.x), y = cell(d.y, t.y), sc = t.scene, f = this.st.fight && this.st.fight.sc === t.scene ? this.st.fight : null, e = f && this.ent(t); if (x === t.x && y === t.y) return back();
     if (t.k === "c") { if (!dm) return back(); t.x = x; t.y = y; this.saveTok(t); return this.tok(t); }
-    let max = 60; if (!dm) { const h = this.who1(t); if (t.k === "h" && h.hp <= 0) return back("Герой без тями"); if (e) { if (f.l[f.i] !== e) return back("Зараз не ваш хід"); max = this.speed(t) * (1 + (e.d || 0)) - e.mv; if (max <= 0) return back("Рух на цей хід вичерпано"); } }
-    let P = d.jump && dm ? null : findPath(this.walls(sc, 1), t.s || 1, t.x, t.y, x, y, max, this.spot(sc, Math.floor(t.x), Math.floor(t.y)) ? (i, j) => this.spot(sc, i, j) : null); if (!P && !dm) return back(e ? `Не дістатися: лишилося ${max * 5} фт руху` : "Туди немає проходу"); if (!P) P = [[t.x, t.y], [x, y]];
-    const old = { ...t }, eye = this.live(sc) && (t.k === "h" || (t.own || []).length), F = []; if (t.lt) this.dirty(); if (e) { e.mv += steps(P); this.fsend(); }
+    let max = 60; if (!dm) { const h = this.who1(t); if (t.k === "h" && h.hp <= 0) return back("Герой без тями"); if (f && !e && !f.free) return back("Вас немає в черзі бою. Попросіть майстра додати героя"); if (e) { if (!f.step && f.l[f.i] !== e) return back("Зараз не ваш хід"); max = this.speed(t) * (1 + (e.d || 0)) - e.mv; if (max <= 0) return back("Рух на цей хід вичерпано"); } }
+    // живі істоти в дорозі: тих, кого гравець бачить, обходимо; на невидимого для нього він наштовхується
+    const live = dm ? [] : [...this.toks.values()].filter(q => q !== t && q.scene === sc && q.k !== "c" && !(this.hp(q)[1] > 0 && this.hp(q)[0] <= 0) && !this.apart(t, q)).map(q => ({ t: q, inc: helpless(q.k === "h" ? (this.st.hs[q.ref] || {}).conds : q.conds) })), occ = dm ? null : occOf(t, live.filter(q => this.sees(a, q.t))), dark = dm ? [] : live.filter(q => !this.sees(a, q.t)), W = this.walls(sc, 1);
+    if (occ && !occ.free(x, y)) return back("Тут уже хтось стоїть");
+    let P = d.jump && dm ? null : findPath(this.walls(sc, 1), t.s || 1, t.x, t.y, x, y, max, this.spot(sc, Math.floor(t.x), Math.floor(t.y)) ? (i, j) => this.spot(sc, i, j) : null, occ); if (!P && !dm) return back(e ? `Не дістатися: лишилося ${max * 5} фт руху` : "Туди немає проходу"); if (!P) P = [[t.x, t.y], [x, y]];
+    if (dark.length) { const hid = occOf(t, dark), n = P.findIndex((p, i) => i && !hid.free(p[0], p[1])); if (n > 0) { let j = n - 1; while (j > 0 && !occ.free(P[j][0], P[j][1])) j--; const w = hid.who(P[n][0], P[n][1]); this.log({ k: "sys", hid: 1, x: `${t.name || "Герой"} наштовхується на того, кого не бачить: ${w.name || "?"}. Рух зупинено перед ним.` }); if (!j) return back(); P = P.slice(0, j + 1); P.c = costOf(P, t.s, W.soft, occ); } }
+    const seen = dm || !e ? null : new Set(this.view(a).map(q => q.id));
+    const old = { ...t }, eye = this.live(sc) && (t.k === "h" || (t.own || []).length), F = []; if (t.lt) this.dirty(); if (e) { e.mv += steps(P); e.um = [...(e.um || []).slice(-9), [old.x, old.y, steps(P), dm ? 1 : 0]]; }
     const jump = P.length === 2 && Math.max(Math.abs(P[1][0] - P[0][0]), Math.abs(P[1][1] - P[0][1])) > 1.5; if (eye && !jump) { const n = P.length > 30 ? 2 : 1; for (let i = 1; i < P.length - 1; i += n) for (const r of this.learn(sc, this.sightFrom(t, P[i][0], P[i][1]))) F.push([i, ...r]); }
     [t.x, t.y] = P[P.length - 1]; const L = P[P.length - 2]; if (t.k !== "h" && (L[0] !== t.x || L[1] !== t.y)) t.r = Math.round(Math.atan2(t.y - L[1], t.x - L[0]) * 180 / Math.PI - 90); if (t.lt) this.dirty(); this.saveTok(t);
     if (this.live(sc)) for (const S of eye && !t.lt ? [this.sightFrom(t, t.x, t.y)] : t.lt ? this.look(sc) : []) for (const r of this.learn(sc, S)) F.push([P.length - 1, ...r]);
+    if (e) { if (seen && this.view(a).some(q => !seen.has(q.id))) e.um[e.um.length - 1][3] = 1; this.fsend(); }
     this.each((b, w) => { if (this.sceneOf(b) !== sc) return null; const now = this.sees(b, t), was = this.sees(b, old), v = b.r === "dm" ? {} : eye || t.lt ? { toks: this.view(b), ob: this.news(w, b) } : {}; return now || was ? { t: "walk", id: t.id, p: jump || (!was && !now) ? [P[P.length - 1]] : P, r: t.r, f: F, o: now ? this.face(b, t) : null, gone: now ? 0 : 1, ...v } : F.length || v.toks ? { t: "view", f: F.map(r => r.slice(1)), ...v } : null; });
   }
   near(a, x, n = 1) { return [...this.toks.values()].find(t => t.scene === x.scene && ["h", "n", "f"].includes(t.k) && this.owns(a, t) && gap(t, x) <= n && (t.k !== "h" || this.hp(t)[0] > 0)); }
@@ -474,11 +488,11 @@ export class Table extends DurableObject {
         const t = this.toks.get(d.id); if (!t || !(dm || (t.scene === this.sceneOf(a) && this.owns(a, t))) || !this.may(a, "move")) return; t.r = int(d.r, -720, 720, 0); this.saveTok(t); this.tok(t, ws); return;
       }
       case "do": { // Ривок, Ухилення, Відхід...
-        if (!okk("act")) return; const t = this.toks.get(d.id), f = this.st.fight; if (!t || !(dm || (t.scene === this.sceneOf(a) && this.owns(a, t)))) return; const e = f && f.l.find(q => q.id === t.id), bad = this.spend(a, t, ["a", "b", "r"].includes(d.cost) ? d.cost : "a", 0); if (bad) return no(bad);
+        if (!okk("act")) return; const t = this.toks.get(d.id), f = this.st.fight; if (!t || !(dm || (t.scene === this.sceneOf(a) && this.owns(a, t)))) return; const e = f && this.ent(t), bad = this.spend(a, t, ["a", "b", "r"].includes(d.cost) ? d.cost : "a", 0); if (bad) return no(bad);
         if (d.w === "dash" && e) { e.d = (e.d || 0) + 1; this.fsend(); } if (d.w === "dodge") { t.dodge = 1; this.saveTok(t); this.tok(t); }
         this.log({ k: "act", uid: a.uid, n: this.known(t) ? t.name : "Невідомий", x: { dash: "Ривок", dodge: "Ухилення", away: "Відхід", help: "Допомога", ready: "Готується", other: str(d.x, 80) }[d.w] || "Дія", hid: t.hid ? 1 : 0 }); if (d.res && t.k === "h") this.use(a, t, { res: str(d.res, 40) }); return;
       }
-      case "end": { const f = this.st.fight; if (!f) return; const t = this.toks.get(f.l[f.i].id); if (!dm && (!t || !this.owns(a, t) || (this.st.pause && !isT(a)))) return no("Зараз не ваш хід"); this.next(); return; }
+      case "end": { const f = this.st.fight; if (!f) return; if (f.step) { if (dm) this.next(); return; } const t = this.toks.get(f.l[f.i].id); if (!dm && (!t || !this.owns(a, t) || (this.st.pause && !isT(a)))) return no("Зараз не ваш хід"); this.next(); return; }
       case "roll": {
         if (!okk("dice")) return; const s = Array.isArray(d.d) ? d.d.slice(0, 8).map(([f, n]) => [[4, 6, 8, 10, 12, 20, 100].includes(+f) ? +f : 20, int(n, 1, 20, 1)]) : [], b = int(d.b, -30, 60, 0), m = int(d.adv, -1, 1, 0); if (!s.length) return;
         const t = d.id && this.toks.get(d.id); let R; if (s.length === 1 && s[0][0] === 20 && s[0][1] === 1) R = this.d20(b, m); else { const l = []; let tot = b; for (const [f, n] of s) for (let i = 0; i < n && l.length < 40; i++) { const v = die(f); l.push([f, v]); tot += v; } R = { d: l, b, tot, cr: 0 }; }
@@ -507,18 +521,28 @@ export class Table extends DurableObject {
       case "light": { // запалити або погасити своє світло
         const t = this.toks.get(d.id); if (!t || !okk("act") || !(dm || (t.scene === this.sceneOf(a) && this.owns(a, t)))) return; if (d.lt) t.lt = [num(d.lt[0], 0, 24, 4), num(d.lt[1], 0, 24, 4), str(d.lt[2], 10)]; else delete t.lt; if (d.lt && d.take && t.k === "h") this.use(a, t, { take: str(d.take, 80) }); this.saveTok(t); this.dirty(); this.tok(t); this.sight(t.scene); return;
       }
-      case "win": { // вікно: do = open | shut | climb | break; ґрати (lk) не пускають
-        const o = this.objs.get(d.id), D = str(d.do, 8); if (!o || o.k !== "w" || o.w !== "n") return; const [x1, y1, x2, y2] = o.a, L = Math.hypot(x2 - x1, y2 - y1) || 1;
-        const at = t => { const [x, y] = mid(t), u = Math.max(0, Math.min(1, ((x - x1) * (x2 - x1) + (y - y1) * (y2 - y1)) / L / L)), p = [x1 + u * (x2 - x1), y1 + u * (y2 - y1)]; return [Math.hypot(x - p[0], y - p[1]), p]; }, put = v => { o.o = v; this.saveObj(o); this.dirty(); this.ob(o); };
+      case "win": { // вікно або двері: do = open | shut | quiet | climb | break | pick
+        const o = this.objs.get(d.id), D = str(d.do, 8); if (!o || o.k !== "w" || !["n", "d"].includes(o.w)) return; const win = o.w === "n", W = win ? "вікно" : "двері", [x1, y1, x2, y2] = o.a, L = Math.hypot(x2 - x1, y2 - y1) || 1;
+        const at = t => { const [x, y] = mid(t), u = Math.max(0, Math.min(1, ((x - x1) * (x2 - x1) + (y - y1) * (y2 - y1)) / L / L)), p = [x1 + u * (x2 - x1), y1 + u * (y2 - y1)]; return [Math.hypot(x - p[0], y - p[1]), p]; }, put = v => { o.o = v; this.saveObj(o); this.dirty(); this.ob(o); if (!win) this.sight(o.sc); };
+        const boom = n => this.log({ k: "sys", x: win ? `Дзенькіт скла: ${n ? n + " вибиває вікно" : "вікно вибито"}` : `Тріск дерева: ${n ? n + " вибиває двері" : "двері вибито"}` });
         const S = [...this.toks.values()].filter(t => t.scene === o.sc && ["h", "f", "n"].includes(t.k) && this.owns(a, t) && this.hp(t)[0] > 0 && at(t)[0] < .85 + t.s / 2), t = S.find(x => x.id === d.tk) || S[0];
-        if (dm && (D === "open" || D === "shut" || D === "break")) { if (o.lk && D !== "shut") return no("На вікні ґрати"); if (D === "break" && o.o !== 2) this.log({ k: "sys", x: "Дзенькіт скла: вікно вибито" }); put(D === "shut" ? 0 : D === "break" ? 2 : 1); return; }
-        if (dm || !this.shownOb(a, o)) return; if (!t) return no("Підійдіть до вікна впритул"); if (o.lk) return no("На вікні ґрати: не пролізти й не вибити");
-        if (D === "shut" || D === "open") { if (!okk("move")) return; if (o.o === 2) return no("Вікно вибите"); put(D === "open" ? 1 : 0); return; }
-        if (D === "break") {
-          if (!okk("act") || o.o === 2) return; const er = this.spend(a, t, "a"); if (er) return no(er); const h = this.who1(t), r = this.d20((t.k === "h" ? h.str : (h.sv || [])[0]) || 0, (h.conds || t.conds || []).includes("poisoned") ? -1 : 0), y = r.tot >= 10;
-          this.roll({ n: this.known(t) ? t.name : "Невідомий", uid: a.uid, sk: str(d.sk, 20) }, { ti: "Вибиває вікно: Сила", res: y ? "вибито" : "не піддалося", act: 1 }, r); if (y) { put(2); this.log({ k: "sys", x: `Дзенькіт скла: ${this.known(t) ? t.name : "хтось"} вибиває вікно` }); } return;
+        if (dm && ["open", "shut", "break"].includes(D)) { if (win && o.lk && D !== "shut") return no("На вікні ґрати"); if (D === "break" && o.o !== 2) { o.lk = 0; boom(""); this.heard(o); } if (D === "open") o.lk = 0; put(D === "shut" ? 0 : D === "break" ? 2 : 1); return; }
+        if (dm || !this.shownOb(a, o)) return; if (!t) return no(win ? "Підійдіть до вікна впритул" : "Підійдіть до дверей упритул"); if (win && o.lk) return no("На вікні ґрати: не пролізти й не вибити");
+        const nm = this.known(t) ? t.name : "Невідомий", h = this.who1(t), adv = (h.conds || t.conds || []).includes("poisoned") ? -1 : 0, who = { n: nm, uid: a.uid, sk: str(d.sk, 20) }, dn = () => { const f = this.st.fight, e = f && f.l.find(q => q.id === t.id); if (e && e.um) { delete e.um; this.fsend(); } };
+        if (D === "shut" || D === "open") { if (!okk("move")) return; if (o.o === 2) return no(win ? "Вікно вибите" : "Двері вибито"); if (o.lk) return no("Двері замкнено"); dn(); put(D === "open" ? 1 : 0); return; }
+        if (D === "quiet") {
+          if (!okk("act") || o.o) return; if (o.lk) return no("Двері замкнено"); const er = this.spend(a, t, "a"); if (er) return no(er); const r = this.d20((t.k === "h" ? h.stl : (h.sv || [])[1]) || 0, adv);
+          this.roll(who, { ti: `Тихо відчиняє ${W}: Скрадливість`, act: 1 }, r); put(1); this.heard(o, r.tot, nm); return;
         }
-        if (D === "climb") {
+        if (D === "pick") {
+          if (win || !o.lk || !okk("act")) return; if (t.k !== "h" || h.thf == null) return no("Потрібні злодійські інструменти"); const er = this.spend(a, t, "a"); if (er) return no(er); const r = this.d20(h.thf, adv), y = r.tot >= (o.dc || 15);
+          this.roll(who, { ti: "Зламує замок: злодійські інструменти", res: y ? "замок відімкнено" : "не піддався", act: 1 }, r); if (y) { o.lk = 0; put(0); } return;
+        }
+        if (D === "break") {
+          if (!okk("act") || o.o === 2) return; const er = this.spend(a, t, "a"); if (er) return no(er); const r = this.d20((t.k === "h" ? h.str : (h.sv || [])[0]) || 0, adv), y = r.tot >= (o.db || (win ? 10 : 15));
+          this.roll(who, { ti: `Вибиває ${W}: Сила`, res: y ? "вибито" : win ? "не піддалося" : "не піддалися", act: 1 }, r); if (y) { o.lk = 0; put(2); boom(nm); } this.heard(o); return;
+        }
+        if (D === "climb" && win) {
           if (!okk("move")) return; if (t.s > 1) return no("Завеликий для цього вікна"); const [c, p] = [mid(t), at(t)[1]]; let nx = -(y2 - y1) / L, ny = (x2 - x1) / L; if (nx * (p[0] - c[0]) + ny * (p[1] - c[1]) < 0) { nx = -nx; ny = -ny; }
           // трохи відступаємо від кута, щоб опинитися саме за вікном, а не за стіною
           const u = Math.max(Math.min(.5, L / 2), Math.min(L - Math.min(.5, L / 2), Math.hypot(p[0] - x1, p[1] - y1))), qx = x1 + (x2 - x1) * u / L, qy = y1 + (y2 - y1) * u / L, was = o.o, X = t.x, Y = t.y; if (!was) put(1);
@@ -526,8 +550,13 @@ export class Table extends DurableObject {
         }
         return;
       }
+      case "undo": { // повернути фігурку туди, звідки вона щойно пішла
+        const t = this.toks.get(d.id), f = this.st.fight, e = f && t && f.l.find(q => q.id === t.id), q = e && e.um && e.um[e.um.length - 1]; if (!q || !(dm || (t.scene === this.sceneOf(a) && this.owns(a, t) && okk("move")))) return;
+        if (!dm && !f.step && f.l[f.i] !== e) return no("Зараз не ваш хід"); if (!dm && q[3]) return no("Герой уже побачив нове: скасувати цей рух може лише майстер");
+        const mv = Math.max(0, e.mv - q[2]), um = e.um.slice(0, -1); this.move(ws, { ...a, r: "dm" }, { id: t.id, x: q[0], y: q[1], jump: 1 }, no); e.mv = mv; e.um = um; this.fsend(); return;
+      }
       case "door": {
-        const o = this.objs.get(d.id); if (!o || o.k !== "w" || o.w !== "d") return; if (!dm) { if (!okk("move")) return; const [x1, y1, x2, y2] = o.a, n = [...this.toks.values()].some(t => t.scene === o.sc && this.owns(a, t) && this.hp(t)[0] > 0 && (() => { const [x, y] = mid(t), l = Math.hypot(x2 - x1, y2 - y1) || 1, u = Math.max(0, Math.min(1, ((x - x1) * (x2 - x1) + (y - y1) * (y2 - y1)) / l / l)); return Math.hypot(x - x1 - u * (x2 - x1), y - y1 - u * (y2 - y1)) < .85 + t.s / 2; })()); if (!n) return no("Підійдіть до дверей упритул"); if (o.lk) return no("Двері замкнено"); }
+        const o = this.objs.get(d.id); if (!o || o.k !== "w" || o.w !== "d") return; if (!dm) { if (!okk("move")) return; const [x1, y1, x2, y2] = o.a, n = [...this.toks.values()].some(t => t.scene === o.sc && this.owns(a, t) && this.hp(t)[0] > 0 && (() => { const [x, y] = mid(t), l = Math.hypot(x2 - x1, y2 - y1) || 1, u = Math.max(0, Math.min(1, ((x - x1) * (x2 - x1) + (y - y1) * (y2 - y1)) / l / l)); return Math.hypot(x - x1 - u * (x2 - x1), y - y1 - u * (y2 - y1)) < .85 + t.s / 2; })()); if (!n) return no("Підійдіть до дверей упритул"); if (o.o === 2) return no("Двері вибито"); if (o.lk) return no("Двері замкнено"); }
         o.o = o.o ? 0 : 1; this.saveObj(o); this.dirty(); this.ob(o); this.sight(o.sc); return;
       }
       case "open": { // скриня або крамниця
@@ -542,11 +571,11 @@ export class Table extends DurableObject {
       }
       case "buy": {
         const t = this.toks.get(d.id), h = str(d.h, 40), s = t && t.shop; if (!s || !okk("trade")) return; if (!this.st.hs[h]) return no("Спершу оберіть героя"); if (!dm && (!(a.h.includes(h) || a.h.includes("*")) || !this.near(a, t, 2))) return no("Підійдіть до торговця ближче"); const x = s.it.find(y => y.i === d.i), q = int(d.q, 1, 99, 1); if (!x) return no("Цього вже немає"); if (x.q != null && x.q < q) return no("Стільки немає");
-        const c = Math.max(0, Math.round(this.price(s, x, h) * q)), H = this.st.hs[h]; if (H && H.cp != null && H.cp < c) return no(`Не вистачає монет: треба ${this.cash(c)}`); if (x.q != null) { x.q -= q; } this.saveTok(t); this.job(h, "give", { items: [{ n: x.n, q, w: x.w ?? null }], gold: -c, src: t.name, back: { id: t.id, i: x.i, q } }); this.log({ k: "sys", x: `${this.hn(h)} купує: ${x.n}${q > 1 ? " ×" + q : ""} за ${this.cash(c)}` }); this.wares(t); return;
+        const c = Math.max(0, Math.round(this.price(s, x, h) * q)), H = this.st.hs[h]; if (H && H.cp != null && H.cp < c) return no(`Не вистачає монет: треба ${this.cash(c)}`); if (x.q != null) { x.q -= q; } this.saveTok(t); this.job(h, "give", { items: [{ n: x.n, q, w: x.w ?? null }], gold: -c, src: t.name, back: { id: t.id, i: x.i, q }, say: `${this.hn(h)} купує: ${x.n}${q > 1 ? " ×" + q : ""} за ${this.cash(c)}` }); this.wares(t); return;
       }
       case "sell": {
         const t = this.toks.get(d.id), h = str(d.h, 40), s = t && t.shop; if (!s || !okk("trade")) return; if (!this.st.hs[h]) return no("Спершу оберіть героя"); if (!dm && (!(a.h.includes(h) || a.h.includes("*")) || !this.near(a, t, 2))) return no("Підійдіть до торговця ближче"); const n = str(d.n, 80), q = int(d.q, 1, 99, 1), c = Math.round(int(d.g, 0, 1e7, 0) * (s.by ?? 50) / 100) * q;
-        this.job(h, "give", { drop: { n, q }, gold: c, src: t.name }); this.log({ k: "sys", x: `${this.hn(h)} продає: ${n}${q > 1 ? " ×" + q : ""} за ${this.cash(c)}` }); return;
+        this.job(h, "give", { drop: { n, q }, gold: c, src: t.name, say: `${this.hn(h)} продає: ${n}${q > 1 ? " ×" + q : ""} за ${this.cash(c)}` }); return;
       }
       case "say": {
         const x = str(d.x, 1500).trim(), to = Array.isArray(d.to) && d.to.length ? ids(d.to, 20) : null; if (!x || !okk(to ? "pm" : "chat")) return; this.log({ k: "say", uid: dm ? "dm" : a.uid, n: a.n, x, ...(to ? { to } : {}) }); return;
@@ -556,10 +585,10 @@ export class Table extends DurableObject {
         if (!o && [...this.notes.values()].filter(n => n.own === own).length >= 300) return no("Забагато записів"); const n = { id: o ? o.id : rid(), own: o ? o.own : own, uid: o ? o.uid : a.uid, by: o ? o.by : a.n, ti: str(d.ti, 120), x: str(d.x, 20000), at: Date.now(), ed: o && o.uid !== a.uid ? a.n : "" }; this.notes.set(n.id, n); this.sql.exec("INSERT OR REPLACE INTO notes VALUES(?,?,?)", n.id, n.own, JSON.stringify(n)); this.each(b => n.own === "*" || n.own === b.uid ? { t: "note", o: n } : null); return;
       }
       case "hs": { // короткий лист героя: хіти, КБ, рятунки, зір
-        const l = Array.isArray(d.l) ? d.l.slice(0, 20) : []; let ch = 0, eye = 0; for (const q of l) { const id = str(q.id, 40); if (!dm && !(a.h.includes(id) || a.h.includes("*"))) continue; const o = { n: str(q.n, 60), hp: int(q.hp, 0, 9999, 0), max: int(q.max, 0, 9999, 0), ac: int(q.ac, 0, 60, 10), ini: int(q.ini, -20, 40, 0), spd: int(q.spd, 0, 500, 30), sv: ids(q.sv, 6).map(v => int(v, -20, 40, 0)), str: int(q.str, -5, 15, 0), res: ids(q.res, 13), imm: ids(q.imm, 13), vul: ids(q.vul, 13), day: int(q.day, 1, 60, DAY), dark: int(q.dark, 0, 60, 0), conds: ids(q.conds, 20), conc: str(q.conc, 60), exh: int(q.exh, 0, 6, 0), insp: q.insp ? 1 : 0, hd: Array.isArray(q.hd) ? [int(q.hd[0], 4, 12, 8), int(q.hd[1], -5, 10, 0), int(q.hd[2], 0, 20, 0)] : null, cp: q.cp == null ? null : int(q.cp, 0, 1e9, 0), ds: q.ds ? { s: int(q.ds.s, 0, 3, 0), f: int(q.ds.f, 0, 3, 0), st: q.ds.st ? 1 : 0 } : null }, p = this.st.hs[id]; if (JSON.stringify(o) === JSON.stringify(p)) continue; if (!p || p.day !== o.day || p.dark !== o.dark || p.conds.includes("blinded") !== o.conds.includes("blinded")) eye = 1; if (p && p.conc && p.conc !== o.conc) for (const t of this.toks.values()) if (t.k === "h" && t.ref === id) for (const z of [...this.objs.values()]) if (z.k === "e" && z.by === t.id && z.conc && z.cs !== o.conc) this.fade(z); this.st.hs[id] = o; ch = 1; }
+        const l = Array.isArray(d.l) ? d.l.slice(0, 20) : []; let ch = 0, eye = 0; for (const q of l) { const id = str(q.id, 40); if (!dm && !(a.h.includes(id) || a.h.includes("*"))) continue; const o = { n: str(q.n, 60), hp: int(q.hp, 0, 9999, 0), max: int(q.max, 0, 9999, 0), ac: int(q.ac, 0, 60, 10), ini: int(q.ini, -20, 40, 0), spd: int(q.spd, 0, 500, 30), sv: ids(q.sv, 6).map(v => int(v, -20, 40, 0)), str: int(q.str, -5, 15, 0), stl: int(q.stl, -10, 40, 0), thf: q.thf == null ? null : int(q.thf, -10, 40, 0), res: ids(q.res, 13), imm: ids(q.imm, 13), vul: ids(q.vul, 13), day: int(q.day, 1, 60, DAY), dark: int(q.dark, 0, 60, 0), conds: ids(q.conds, 20), conc: str(q.conc, 60), exh: int(q.exh, 0, 6, 0), insp: q.insp ? 1 : 0, hd: Array.isArray(q.hd) ? [int(q.hd[0], 4, 12, 8), int(q.hd[1], -5, 10, 0), int(q.hd[2], 0, 20, 0)] : null, cp: q.cp == null ? null : int(q.cp, 0, 1e9, 0), ds: q.ds ? { s: int(q.ds.s, 0, 3, 0), f: int(q.ds.f, 0, 3, 0), st: q.ds.st ? 1 : 0 } : null }, p = this.st.hs[id]; if (JSON.stringify(o) === JSON.stringify(p)) continue; if (!p || p.day !== o.day || p.dark !== o.dark || p.conds.includes("blinded") !== o.conds.includes("blinded")) eye = 1; if (p && p.conc && p.conc !== o.conc) for (const t of this.toks.values()) if (t.k === "h" && t.ref === id) for (const z of [...this.objs.values()]) if (z.k === "e" && z.by === t.id && z.conc && z.cs !== o.conc) this.fade(z); this.st.hs[id] = o; ch = 1; }
         if (ch) { this.put("hs"); this.each(() => ({ t: "hs", hs: this.st.hs })); } if (eye) for (const sc of this.scenes.keys()) if (this.viewers(sc).length) this.sight(sc); return;
       }
-      case "jok": { const i = this.st.jobs.findIndex(j => j.id === d.id); if (i < 0) return; const j = this.st.jobs[i]; if (!dm && !(a.h.includes(j.hero) || a.h.includes("*"))) return; this.st.jobs.splice(i, 1); this.put("jobs"); if (!d.ok && j.back) { const t = this.toks.get(j.back.id), x = t && t.shop && t.shop.it.find(y => y.i === j.back.i); if (x && x.q != null) { x.q += j.back.q; this.saveTok(t); this.wares(t); } this.log({ k: "sys", x: `Покупка не відбулася: ${str(d.e, 80) || "не вистачило монет"}` }); } else if (!d.ok && j.drop) this.log({ k: "sys", x: `Продаж не відбувся: ${str(d.e, 80) || j.drop.n}` }); this.runJobs(); return; }
+      case "jok": { const i = this.st.jobs.findIndex(j => j.id === d.id); if (i < 0) return; const j = this.st.jobs[i]; if (!dm && !(a.h.includes(j.hero) || a.h.includes("*"))) return; this.st.jobs.splice(i, 1); this.put("jobs"); if (d.ok && j.say) this.log({ k: "sys", x: j.say }); if (!d.ok && j.back) { const t = this.toks.get(j.back.id), x = t && t.shop && t.shop.it.find(y => y.i === j.back.i); if (x && x.q != null) { x.q += j.back.q; this.saveTok(t); this.wares(t); } this.log({ k: "sys", x: `Покупка не відбулася: ${str(d.e, 80) || "не вистачило монет"}` }); } else if (!d.ok && j.drop) this.log({ k: "sys", x: `Продаж не відбувся: ${str(d.e, 80) || j.drop.n}` }); this.runJobs(); return; }
       case "ended": { const m = this.st.mus; if (m.id === d.id && m.on && Date.now() - m.at > 4000) this.song("next", 1); return; }
       default: if (!dm) no("Це може лише майстер");
     }
@@ -613,7 +642,7 @@ export class Table extends DurableObject {
       }
       case "ob": { // стіни, світло, приміщення
         const l = Array.isArray(d.l) ? d.l.slice(0, 300) : [], out = []; for (const q of l) { const k = { w: "w", l: "l", z: "z" }[q.k]; if (!k) continue; const old = q.id && this.objs.get(q.id); if (!old && this.list(sc, k).length >= OB[k]) { no("Забагато позначок"); break; } const o = { id: old ? old.id : rid(), sc, k };
-          if (k === "w") { o.a = (q.a || []).slice(0, 4).map(v => +cell(v).toFixed(2)); if (o.a.length < 4 || (o.a[0] === o.a[2] && o.a[1] === o.a[3])) continue; o.w = ["w", "n", "d"].includes(q.w) ? q.w : "w"; o.o = o.w === "d" ? q.o ? 1 : 0 : o.w === "n" ? int(q.o, 0, 2, 0) : 0; o.lk = o.w !== "w" && q.lk ? 1 : 0; if (o.w === "n" && o.lk) o.o = 0; }
+          if (k === "w") { o.a = (q.a || []).slice(0, 4).map(v => +cell(v).toFixed(2)); if (o.a.length < 4 || (o.a[0] === o.a[2] && o.a[1] === o.a[3])) continue; o.w = ["w", "n", "d"].includes(q.w) ? q.w : "w"; o.o = o.w === "w" ? 0 : int(q.o, 0, 2, 0); if (o.w !== "w") for (const k of ["dc", "db"]) if (q[k]) o[k] = int(q[k], 1, 40, 15); o.lk = o.w !== "w" && q.lk ? 1 : 0; if (o.w === "n" && o.lk) o.o = 0; }
           if (k === "l") { o.x = cell(q.x); o.y = cell(q.y); o.r = num(q.r, 0, 60, 4); o.m = num(q.m, 0, 60, 4); o.y2 = ["torch", "lamp", "fire", "magic"].includes(q.y2) ? q.y2 : "torch"; o.off = q.off ? 1 : 0; }
           if (k === "z") { o.x = cell(q.x); o.y = cell(q.y); o.w = num(q.w, 1, 1000, 1); o.h = num(q.h, 1, 1000, 1); o.d = q.d ? 1 : 0; }
           this.saveObj(o); out.push(o); }
@@ -621,9 +650,10 @@ export class Table extends DurableObject {
       }
       case "obd": { const l = d.all ? [...this.objs.values()].filter(o => o.sc === sc && o.k === d.all) : ids(d.l, 400).map(i => this.objs.get(i)).filter(Boolean); for (const o of l) o.k === "e" ? this.fade(o, 1) : this.objDel(o); this.dirty(); this.sight(sc); return 1; }
       case "pause": this.st.pause = d.v ? 1 : 0; this.put("pause"); this.each(() => ({ t: "pause", v: this.st.pause })); return 1;
-      case "fight": if (d.on) this.begin(ids(d.l, 60), sc); else { this.st.fight = null; this.fsend(); this.log({ k: "sys", x: "Бій завершено" }); } return 1;
+      case "fight": if (d.step) this.rounds(sc); else if (d.on) this.begin(ids(d.l, 60), sc); else { this.st.fight = null; this.fsend(); this.log({ k: "sys", x: "Бій завершено" }); } return 1;
       case "fadd": { const f = this.st.fight, t = this.toks.get(d.id); if (!f || !t || f.l.some(e => e.id === t.id)) return 1; const cur = f.l[f.i], b = Math.round(this.who1(t).ini || 0), v = die(20) + b; f.l.push({ id: t.id, n: t.name || "?", v, z: b, a: 0, b: 0, x: 0, mv: 0, k: 0 }); f.l.sort((p, q) => q.v - p.v || q.z - p.z); f.i = f.l.indexOf(cur); this.fsend(); return 1; }
-      case "fset": { const f = this.st.fight, e = f && f.l.find(q => q.id === d.id); if (!e) return 1; const cur = f.l[f.i]; if ("v" in d) { e.v = int(d.v, -20, 60, e.v); f.l.sort((p, q) => q.v - p.v || q.z - p.z); f.i = f.l.indexOf(cur); } if (d.reset) Object.assign(e, { a: 0, b: 0, x: 0, mv: 0, k: 0 }); if (d.go) { f.i = f.l.indexOf(e); this.turn(); return 1; } if (d.rm && f.l.length > 1) { const i = f.l.indexOf(e); f.l.splice(i, 1); if (i < f.i) f.i--; else if (e === cur) { f.i = i % f.l.length; this.turn(); return 1; } } this.fsend(); return 1; }
+      case "ffree": { const f = this.st.fight; if (f) { f.free = d.v ? 1 : 0; this.fsend(); } return 1; }
+      case "fset": { const f = this.st.fight, e = f && f.l.find(q => q.id === d.id); if (!e) return 1; const cur = f.l[f.i]; if ("v" in d) { e.v = int(d.v, -20, 60, e.v); f.l.sort((p, q) => q.v - p.v || q.z - p.z); f.i = f.l.indexOf(cur); } if (d.reset) Object.assign(e, { a: 0, b: 0, x: 0, mv: 0, k: 0 }), delete e.um; if (d.go) { f.i = f.l.indexOf(e); this.turn(); return 1; } if (d.rm && f.l.length > 1) { const i = f.l.indexOf(e); f.l.splice(i, 1); if (i < f.i) f.i--; else if (e === cur) { f.i = i % f.l.length; this.turn(); return 1; } } this.fsend(); return 1; }
       case "apply": { const i = this.st.pend.findIndex(p => p.id === d.id); if (i < 0) return 1; const p = this.st.pend[i]; this.st.pend.splice(i, 1); this.put("pend"); if (!d.no) this.settle(p, d); this.pend(); return 1; }
       case "train": this.train(sc, d.v); this.leave(); if (d.v) this.testIn(sc); this.fresh(); return 1;
       case "snap": if (d.o && JSON.stringify(d.o).length < 9e5) { const S = this.st.snap || {}; for (const [h, o] of Object.entries(d.o)) if (!S[h] && this.trains(h)) S[h] = o; if (Object.keys(S).length) { this.st.snap = S; this.put("snap"); } } return 1;
@@ -649,7 +679,7 @@ export class Table extends DurableObject {
     if ("x" in o) t.x = cell(o.x); if ("y" in o) t.y = cell(o.y);
     if ("s" in o) t.s = num(o.s, .5, 8, 1); t.s ||= 1; if ("ik" in o) t.ik = num(o.ik, .5, 8, 1); if ("r" in o) t.r = int(o.r, -720, 720, 0);
     for (const k of ["name", "img", "col", "sp", "cl", "ro", "fc", "ck"]) if (k in o) t[k] = str(o[k], 80);
-    for (const k of ["hp", "max", "ac"]) if (k in o) t[k] = int(o[k], 0, 9999, 0); if ("ini" in o) t.ini = int(o.ini, -20, 40, 0); if ("spd" in o) t.spd = int(o.spd, 0, 500, 30);
+    for (const k of ["hp", "max", "ac"]) if (k in o) t[k] = int(o[k], 0, 9999, 0); if ("ini" in o) t.ini = int(o.ini, -20, 40, 0); if ("pp" in o) t.pp = int(o.pp, 0, 40, 0); if ("spd" in o) t.spd = int(o.spd, 0, 500, 30);
     for (const k of ["hid", "nv", "lk", "op", "vhp"]) if (k in o) t[k] = o[k] ? 1 : 0;
     for (const k of ["dd", "dn"]) if (k in o) { if (o[k] == null || o[k] === "") delete t[k]; else t[k] = int(o[k], 0, 60, 0); }
     if ("sv" in o) t.sv = ids(o.sv, 6).map(v => int(v, -20, 40, 0)); for (const k of ["res", "imm", "vul", "conds"]) if (k in o) t[k] = ids(o[k], 20); if ("own" in o) t.own = ids(o.own, 20);
@@ -658,7 +688,7 @@ export class Table extends DurableObject {
     if ("it" in o) t.it = items(o.it).map(x => ({ ...x, q: x.q || 1 })); if ("gold" in o) t.gold = int(o.gold, 0, 1e9, 0);
     if ("shop" in o) { if (!o.shop) delete t.shop; else { const s = o.shop, dh = {}; for (const [k, v] of Object.entries(s.dh || {}).slice(0, 20)) if (+v) dh[str(k, 40)] = int(v, -100, 300, 0); t.shop = { ty: str(s.ty, 40), by: int(s.by, 0, 100, 50), d: int(s.d, -100, 300, 0), dh, it: items(s.it).map((x, i) => ({ ...x, p: int(s.it[i].p, 0, 1e8, 0) })) }; } }
   }
-  drop(t) { const l = []; this.each((a, w) => { if (this.sees(a, t)) l.push(w); }); this.toks.delete(t.id); this.sql.exec("DELETE FROM tokens WHERE id=?", t.id); for (const w of l) try { w.send(JSON.stringify({ t: "rm", id: t.id })); } catch (e) {} const f = this.st.fight; if (f && f.l.some(e => e.id === t.id)) { const cur = f.l[f.i]; if (cur.id === t.id) { if (f.l.length > 1) this.next(); else this.st.fight = null; } if (this.st.fight) { const c = f.l[f.i]; f.l = f.l.filter(e => e.id !== t.id); f.i = Math.max(0, f.l.indexOf(c)); } this.fsend(); } }
+  drop(t) { const l = []; this.each((a, w) => { if (this.sees(a, t)) l.push(w); }); this.toks.delete(t.id); this.sql.exec("DELETE FROM tokens WHERE id=?", t.id); for (const w of l) try { w.send(JSON.stringify({ t: "rm", id: t.id })); } catch (e) {} const f = this.st.fight; if (f && f.step) { f.l = f.l.filter(e => e.id !== t.id); this.fsend(); } else if (f && f.l.some(e => e.id === t.id)) { const cur = f.l[f.i]; if (cur.id === t.id) { if (f.l.length > 1) this.next(); else this.st.fight = null; } if (this.st.fight) { const c = f.l[f.i]; f.l = f.l.filter(e => e.id !== t.id); f.i = Math.max(0, f.l.indexOf(c)); } this.fsend(); } }
   dropMap(m) { this.maps.delete(m.id); this.sql.exec("DELETE FROM maps WHERE id=?", m.id); this.sql.exec("DELETE FROM tiles WHERE k>=? AND k<?", m.id + "/", m.id + "0"); }
   fogOp(d) {
     const m = this.maps.get(d.id); if (!m || !Array.isArray(d.r)) return; const v = d.v ? 1 : 0, r = [];
