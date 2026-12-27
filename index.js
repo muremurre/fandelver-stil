@@ -30,7 +30,7 @@ const ids = (l, n = 40) => Array.isArray(l) ? l.slice(0, n).map(x => str(x, 130)
 const cell = (v, d = 0) => num(v, -LIM, LIM, d), int = (v, a, b, d) => Math.round(num(v, a, b, d));
 
 // тестери: заходять за окремим ключем, мають одного спільного героя й бачать лише полігон
-const TS = "tester", isT = a => a.r === "p" && !!a.h && a.h.length > 0 && a.h.every(h => h === TS), MUTE = new Set(["mus", "songs", "note", "noted", "pause", "rest", "re0"]);
+const TS = "tester", isT = a => a.r === "p" && !!a.h && a.h.length > 0 && a.h.every(h => h === TS), MUTE = new Set(["mus", "songs", "note", "noted", "pause", "rest"]), base = a => String(a.uid).split("~")[0];
 
 export class Table extends DurableObject {
   constructor(ctx, env) {
@@ -117,6 +117,11 @@ export class Table extends DurableObject {
         if (isT(a)) { const N = new Set(this.ctx.getWebSockets().filter(w => w !== s).map(w => this.at(w).uid)); let n = 1; while (N.has(`${me.uid}~${n}`)) n++; a.uid = `${me.uid}~${n}`; a.n = "Тестер " + n; }
         s.serializeAttachment(a); if (isT(a)) this.testIn(); s.send(JSON.stringify(this.hello(s))); s.send(JSON.stringify(this.book(a))); this.who(); this.runJobs();
         return new Response(null, { status: 101, webSocket: c });
+      }
+      if (p[0] === "th") { // лист тестового героя, коли його змінюють поза столом
+        if (!dm && !isT(me)) return json({ error: "закрито" }, 403);
+        if (req.method === "POST") { const t = await req.text(); if (t.length > 55000) return json({ error: "Завеликий лист" }, 413); const d = JSON.parse(t); this.st.th = d && typeof d === "object" ? d : null; this.put("th"); this.each(b => b.r === "dm" || isT(b) ? { t: "th", d: this.st.th } : null); return json({ ok: 1 }); }
+        return json({ d: this.st.th });
       }
       if (p[0] === "tile") {
         const m = this.maps.get(p[1]), [z, x, y] = p.slice(2).map(Number);
@@ -216,6 +221,8 @@ export class Table extends DurableObject {
     if (this.live(t.scene) && this.viewers(t.scene).length) { const L = this.look(t.scene); return c.some(([x, y]) => { const m = this.spot(t.scene, x, y); return m && (!m.fg || L.some(S => S.has(K(x, y)))); }); }
     return c.some(([x, y]) => this.spot(t.scene, x, y) && this.was(t.scene, x, y));
   }
+  // тестовий герой і справжній загін на полігоні одне одного не бачать і не зачіпають
+  apart(a, b) { return a.k === "h" && b.k === "h" && (a.ref === TS) !== (b.ref === TS); }
   owns(me, t) { return (t.k === "h" && (me.h.includes("*") || me.h.includes(t.ref))) || (t.own || []).includes(me.uid); }
   hp(t) { if (t.k === "h") { const h = this.st.hs[t.ref]; return h ? [h.hp, h.max] : [1, 1]; } return [t.hp || 0, t.max || 0]; }
   who1(t) { return t.k === "h" ? { ...(this.st.hs[t.ref] || {}), dodge: t.dodge } : t; }
@@ -233,7 +240,7 @@ export class Table extends DurableObject {
   polygon() { for (const [k, s] of this.scenes) if (s.tr) return k; return ""; }
   sceneOf(a) { if (isT(a)) return this.polygon(); if (a.r === "dm") return this.scenes.has(a.sc) ? a.sc : this.meta("active"); const s = this.st.ps[a.uid]; return this.scenes.has(s) ? s : this.meta("active"); }
   may(a, k) { if (a.r === "dm") return true; if (a.uid === "preview") return false; const T = isT(a), id = T ? a.uid.split("~")[0] : a.uid; if (this.st.pause && !T && STOP.has(k)) return false; const p = this.st.perms; return ((p[id] || {})[k] ?? (p["*"] || {})[k] ?? 1) !== 0; }
-  mine(a, d) { if (isT(a)) return d.to === "*" && !!d.tr; return a.r === "dm" || d.to === "*" || (d.to || []).includes(a.uid); }
+  mine(a, d) { if (isT(a)) return d.to === "*" ? !!d.tr : (d.to || []).includes(base(a)); return a.r === "dm" || d.to === "*" || (d.to || []).includes(a.uid); }
   obSee(a, o) {
     if (a.r === "dm") return true; if (o.k === "l") return true; if (o.k === "s" || o.k === "z" || o.k === "e") return true;
     if (o.k !== "w") return true; const [x1, y1, x2, y2] = o.a, n = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1) * 1.5));
@@ -248,15 +255,15 @@ export class Table extends DurableObject {
       maps: [...this.maps.values()].filter(m => m.scene === id).map(({ fog, ...m }) => ({ ...m, name: dm ? m.name : "", fog: b64(fog) })), toks: this.view(a), obs: [...this.objs.values()].filter(o => o.sc === id && this.obSee(a, o)),
       fight: this.fview(a), mus: T ? {} : this.st.mus, songs: T ? [] : [...this.songs.values()], pend: dm ? this.st.pend : null, info: dm ? this.info() : null, hs: T ? { [TS]: this.st.hs[TS] || {} } : this.st.hs };
   }
-  rights(a) { const o = {}; for (const k of RIGHTS) o[k] = a.r === "dm" || (a.uid !== "preview" && ((this.st.perms[a.uid] || {})[k] ?? (this.st.perms["*"] || {})[k] ?? 1) !== 0) ? 1 : 0; return o; }
+  rights(a) { const o = {}; for (const k of RIGHTS) o[k] = a.r === "dm" || (a.uid !== "preview" && ((this.st.perms[base(a)] || {})[k] ?? (this.st.perms["*"] || {})[k] ?? 1) !== 0) ? 1 : 0; return o; }
   info() { return { perms: this.st.perms, ps: this.st.ps, blocked: this.st.blocked, people: this.st.people }; }
   dmInfo() { this.each(a => a.r === "dm" ? { t: "info", ...this.info() } : null); }
   book(a) { const m = this.sql.exec("SELECT * FROM msgs ORDER BY id DESC LIMIT 400").toArray().map(r => ({ ...JSON.parse(r.json), id: r.id })).filter(m => this.reads(a, m)).slice(0, 200).reverse(); return { t: "book", msgs: m, docs: [...this.docs.values()].filter(d => this.mine(a, d) && a.uid !== "preview"), notes: [...this.notes.values()].filter(n => (n.own === "*" && !isT(a)) || n.own === a.uid), people: isT(a) ? [] : this.folk() }; }
   folk() { return Object.entries(this.st.people).map(([uid, p]) => ({ uid, n: p.n })); }
-  reads(a, m) { if (a.r !== "dm" && (isT(a) ? !m.tr : m.tr && !(this.scenes.get(this.sceneOf(a)) || {}).tr)) return false; return m.hid ? a.r === "dm" : !m.to || m.to.includes(a.uid) || m.uid === a.uid || (a.r === "dm" && m.to.includes("dm")); }
+  reads(a, m) { if (isT(a) && m.to && !m.hid) return m.uid === a.uid || m.to.includes(a.uid) || m.to.includes(base(a)); if (a.r !== "dm" && (isT(a) ? !m.tr : m.tr && !(this.scenes.get(this.sceneOf(a)) || {}).tr)) return false; return m.hid ? a.r === "dm" : !m.to || m.to.includes(a.uid) || m.uid === a.uid || (a.r === "dm" && m.to.includes("dm")); }
   view(a) { const id = this.sceneOf(a); return [...this.toks.values()].filter(t => t.scene === id && this.sees(a, t)).map(t => this.face(a, t)); }
   each(f, not) { for (const ws of this.ctx.getWebSockets()) if (ws !== not) try { const a = this.at(ws), T = isT(a); let m = f(a, ws); if (!m || (T && MUTE.has(m.t))) continue; if (T && m.t === "hs") m = { ...m, hs: { [TS]: m.hs[TS] || {} } }; ws.send(JSON.stringify(m)); } catch (e) {} }
-  fresh(sc) { this.dirty(); this.each((a, ws) => sc && this.sceneOf(a) !== sc ? null : this.hello(ws)); }
+  fresh(sc) { this.dirty(); if (this.ctx.getWebSockets().some(w => isT(this.at(w)))) this.testIn(); this.each((a, ws) => sc && this.sceneOf(a) !== sc ? null : this.hello(ws)); }
   who(not) { const l = []; this.each(a => { l.push([a.uid, a.n, a.r]); }, not); const seen = new Set(), u = l.filter(([u]) => u !== "preview" && !seen.has(u) && seen.add(u)); this.each(() => ({ t: "who", l: u }), not); }
   // токен змінився: хто бачить, отримує його; хто перестав бачити, отримує вказівку прибрати
   tok(t, not, old) { this.each(a => t.scene !== this.sceneOf(a) ? null : this.sees(a, t) ? { t: "tok", o: this.face(a, t) } : old && this.sees(a, old) ? { t: "rm", id: t.id } : null, not); }
@@ -401,7 +408,7 @@ export class Table extends DurableObject {
         if (dg || (ok && c.cond)) { const [v, why] = adjust(dg ? dg.tot : 0, c.ty, X); this.hurt(c.n, who.n, [{ id: x.id, n: x.name, v, raw: dg ? dg.tot : 0, why, cond: c.cond }]); }
       }
     } else {
-      if (sh) T = [...this.toks.values()].filter(x => x.scene === t.scene && ["h", "f", "n"].includes(x.k) && !(c.self && x === t) && this.hp(x)[1] > 0 && hitBy(sh, o, dp, x, W));
+      if (sh) T = [...this.toks.values()].filter(x => x.scene === t.scene && ["h", "f", "n"].includes(x.k) && !(c.self && x === t) && this.hp(x)[1] > 0 && hitBy(sh, o, dp, x, W) && !this.apart(t, x));
       const dg = c.dmg && c.k !== "util" ? this.dice(c.dmg) : null, out = [], sv = [], fl = [];
       for (const x of T) {
         const X = this.who1(x), e = { id: x.id, p: mid(x), ok: 1, v: dg ? dg.tot : 0 };
@@ -411,8 +418,9 @@ export class Table extends DurableObject {
       }
       if (dg) this.roll(who, { ti: c.n + (c.k === "heal" ? ": лікування" : ": шкода"), tgn: T.length === 1 && (T[0].k === "h" || T[0].nv !== 0) ? T[0].name : "", hid, act: 1, dty: c.k === "heal" ? "" : c.ty, saves: sv, dc: sv.length ? c.dc : 0, svi: c.sv }, { ...dg, cr: 0 });
       else this.log({ k: "act", uid: a.uid, n: who.n, x: c.n, hid, saves: sv, dc: sv.length ? c.dc : 0, svi: c.sv });
-      const zi = q.keep && sh ? rid() : ""; const pid = this.hurt(c.n, who.n, out, zi); if (pid) for (const [x, q, s] of fl) this.offer(x.ref, { ...q, pid }, s);
+      const zi = q.keep && sh ? rid() : "";
       if (q.keep && sh) { if (q.job && q.job.conc) for (const z of [...this.objs.values()]) if (z.k === "e" && z.by === t.id && z.conc) this.fade(z, 1); if (this.list(t.scene, "e").length < OB.e) { const z = { id: zi, sc: t.scene, k: "e", by: t.id, n: c.n, st: c.st, own: c.own, sh, o, a: pt || [o[0], o[1] + 1], fol: c.self && sh.k === "sph" ? 1 : 0, conc: q.job && q.job.conc ? 1 : 0, cs: str(q.job && q.job.conc, 60), tc: [], d: str(q.dur, 60), fr: this.st.fight && this.st.fight.sc === t.scene ? this.st.fight.r : 0, at: Date.now() }; this.saveObj(z); this.ob(z); } }
+      const pid = this.hurt(c.n, who.n, out, zi); if (pid) for (const [x, q, s] of fl) this.offer(x.ref, { ...q, pid }, s);
     }
     send();
   }
@@ -589,7 +597,7 @@ export class Table extends DurableObject {
       case "give": { const gn = (d.items || []).slice(0, 30).map(x => `${str(x.n, 80)}${+x.q > 1 ? " ×" + int(x.q, 1, 9999, 1) : ""}`), gg = int(d.gold, -1e8, 1e8, 0); if (gn.length || gg) this.log({ k: "sys", x: `${ids(d.h, 20).map(h => this.hn(h)).join(", ")}: ${[gn.join(", "), gg ? (gg > 0 ? "+" : "−") + this.cash(Math.abs(gg)) : ""].filter(Boolean).join(", ")}` }); for (const h of ids(d.h, 20)) this.job(h, "give", { items: (d.items || []).slice(0, 30).map(x => ({ n: str(x.n, 80), q: int(x.q, 1, 9999, 1), w: x.w ?? null })), gold: int(d.gold, -1e8, 1e8, 0), src: "Майстер" }); return 1; }
       case "perm": { const u = str(d.uid, 130), o = this.st.perms[u] ||= {}; if (RIGHTS.includes(d.k)) { if (d.v == null) delete o[d.k]; else o[d.k] = d.v ? 1 : 0; } this.put("perms"); this.dmInfo(); this.each(b => b.r === "dm" ? null : { t: "may", may: this.rights(b) }); return 1; }
       case "ps": { const u = str(d.uid, 130); if (d.sc && this.scenes.has(d.sc)) this.st.ps[u] = d.sc; else delete this.st.ps[u]; this.put("ps"); this.dmInfo(); this.each((b, w) => b.uid === u ? this.hello(w) : null); this.sight(d.sc || this.meta("active")); return 1; }
-      case "block": { const u = str(d.uid, 130); if (d.v) this.st.blocked[u] = 1; else delete this.st.blocked[u]; this.put("blocked"); this.dmInfo(); if (d.v) for (const w of this.ctx.getWebSockets()) if (this.at(w).uid === u) w.close(4003, "blocked"); return 1; }
+      case "block": { const u = str(d.uid, 130); if (d.v) this.st.blocked[u] = 1; else delete this.st.blocked[u]; this.put("blocked"); this.dmInfo(); if (d.v) for (const w of this.ctx.getWebSockets()) if (base(this.at(w)) === u) w.close(4003, "blocked"); return 1; }
       case "doc": {
         const old = d.id && this.docs.get(d.id); if (d.del) { if (old) { this.docs.delete(old.id); this.sql.exec("DELETE FROM docs WHERE id=?", old.id); this.each(() => ({ t: "docd", id: old.id })); } return 1; }
         const o = { id: old ? old.id : rid(), ti: str(d.ti, 120), x: str(d.x, 20000), img: str(d.img, 40), ...(d.tr || (old && old.tr) ? { tr: 1 } : {}), st: ["letter", "order", "page", "poster", "map", "scrap"].includes(d.st) ? d.st : "letter", to: d.to === "*" ? "*" : ids(d.to, 40), at: Date.now() }; if (this.docs.size > 500 && !old) return no("Забагато документів"), 1; this.docs.set(o.id, o); this.sql.exec("INSERT OR REPLACE INTO docs VALUES(?,?)", o.id, JSON.stringify(o)); this.each(b => b.uid === "preview" ? null : this.mine(b, o) ? { t: "doc", o, pop: b.r !== "dm" && !d.quiet ? 1 : 0 } : old && this.mine(b, old) ? { t: "docd", id: o.id } : null); return 1;
