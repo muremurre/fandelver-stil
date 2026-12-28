@@ -53,10 +53,11 @@ export function findPath(walls, s, x0, y0, x1, y1, max = 60, on = null, occ = nu
   return null;
 }
 // хто кому заважає пройти. L: живі істоти поруч [{t, inc}], inc: недієздатна
-const rank = s => s < 1 ? 0 : s >= 4 ? 5 : s >= 3 ? 4 : s >= 2 ? 3 : 2, foeSide = t => t.k === "f" && !(t.own || []).length && !t.mine;
+const rank = s => s < 1 ? 0 : s >= 4 ? 5 : s >= 3 ? 4 : s >= 2 ? 3 : 2, foeSideOf = t => t.k === "f" && !(t.own || []).length && !t.mine;
 const over = (x, y, s, t) => x < t.x + (t.s || 1) - 1e-6 && x + s > t.x + 1e-6 && y < t.y + (t.s || 1) - 1e-6 && y + s > t.y + 1e-6;
+export const foeSide = foeSideOf;
 export function occOf(m, L) {
-  const s = m.s || 1, W = L.filter(q => q.t.id !== m.id && foeSide(q.t) !== foeSide(m) && !over(m.x, m.y, s, q.t));
+  const s = m.s || 1, W = L.filter(q => q.t.id !== m.id && foeSideOf(q.t) !== foeSideOf(m) && !over(m.x, m.y, s, q.t));
   return { // at: -1 не пройти, 1 пройти вдвічі дорожче, 0 вільно або союзник
     at(x, y) { let r = 0; for (const { t, inc } of W) if (over(x, y, s, t)) { if (!inc && Math.abs(rank(s) - rank(t.s || 1)) < 2) return -1; r = 1; } return r; },
     free: (x, y) => !L.some(q => q.t.id !== m.id && over(x, y, s, q.t)), who: (x, y) => (L.find(q => q.t.id !== m.id && over(x, y, s, q.t)) || {}).t };
@@ -97,11 +98,19 @@ export function parseDice(s) {
   return { d, b };
 }
 export const FAILS = ["paralyzed", "petrified", "stunned", "unconscious"];
-// вплив станів на атаку: [перевага, перешкода, пояснення]
-export function atkMode(A, T, melee) {
+// укриття цілі: 0 немає, 2 половина, 5 три чверті. W: стіни, що закривають зір; L: істоти, які можуть стояти на дорозі
+export function coverOf(W, a, b, L = []) {
+  const cor = t => { const s = t.s || 1, i = Math.min(.1, s / 4); return [[t.x + i, t.y + i], [t.x + s - i, t.y + i], [t.x + i, t.y + s - i], [t.x + s - i, t.y + s - i]]; }, B = cor(b);
+  const n = Math.min(...[mid(a), ...cor(a)].map(p => B.filter(q => !clear(W, ...p, ...q)).length)); if (n) return n > 2 ? 5 : 2;
+  const [x0, y0] = mid(a), [x1, y1] = mid(b), on = z => { const s = z.s || 1; for (let i = 1; i < 40; i++) { const x = x0 + (x1 - x0) * i / 40, y = y0 + (y1 - y0) * i / 40; if (x > z.x + .15 && x < z.x + s - .15 && y > z.y + .15 && y < z.y + s - .15) return true; } return false; };
+  return L.some(on) ? 2 : 0;
+}
+// вплив станів на атаку: [перевага, перешкода]. near: ціль не далі 5 фт, байдуже, якою зброєю б'ють
+export function atkMode(A, T, near) {
   const a = A.conds || [], t = T.conds || [], up = [], dn = [], H = (l, k) => l.includes(k);
   if (H(a, "invisible")) up.push("нападник невидимий"); for (const [k, n] of [["blinded", "нападник осліплений"], ["poisoned", "нападник отруєний"], ["prone", "нападник лежить"], ["restrained", "нападник обплутаний"], ["frightened", "нападник наляканий"]]) if (H(a, k)) dn.push(n);
+  if (H(a, "grappled") && (A.gb ? A.gb !== T.id : !near)) dn.push("нападник схоплений");
   for (const [k, n] of [["blinded", "ціль осліплена"], ["restrained", "ціль обплутана"], ["paralyzed", "ціль паралізована"], ["stunned", "ціль приголомшена"], ["unconscious", "ціль без тями"], ["petrified", "ціль скам'яніла"]]) if (H(t, k)) up.push(n);
-  if (H(t, "invisible")) dn.push("ціль невидима"); if (H(t, "prone")) (melee ? up : dn).push("ціль лежить"); if (T.dodge) dn.push("ціль ухиляється");
+  if (H(t, "invisible")) dn.push("ціль невидима"); if (H(t, "prone") || H(t, "unconscious")) (near ? up : dn).push("ціль лежить"); if (T.dodge && !helpless(t) && !H(t, "grappled") && !H(t, "restrained")) dn.push("ціль ухиляється");
   return [up, dn];
 }
