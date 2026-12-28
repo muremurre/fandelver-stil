@@ -336,7 +336,7 @@ export class Table extends DurableObject {
     if (dg || (ok && c.cond)) { const [v2, w] = adjust(dg ? dg.tot : 0, c.ty, X); this.hurt(c.n, who.n, [{ id: x.id, n: x.name, v: v2, raw: dg ? dg.tot : 0, why: w, cond: c.cond }]); }
   }
   /* ---------- полігон: без витрат і з поверненням усього на місця ---------- */
-  use(a, t, u) { if ((this.scenes.get(t.scene) || {}).tr && !this.st.tf[a.uid]) { if (u.conc) this.job(t.ref, "use", { use: { conc: u.conc } }); return; } this.job(t.ref, "use", { use: u }); }
+  use(a, t, u) { if ((this.scenes.get(t.scene) || {}).tr && !this.st.tf[a.uid]) { if (u.conc) this.job(t.ref, "use", { use: { conc: u.conc } }); if (u.res === "noshield") this.job(t.ref, "use", { use: { res: u.res } }); return; } this.job(t.ref, "use", { use: u }); }
   train(sc, on) {
     const s = { ...this.scenes.get(sc) }; if (on) s.tr = 1; else delete s.tr; this.saveScene(sc, s); if (!on) { this.sql.exec("DELETE FROM meta WHERE k=?", "tb:" + sc); return; }
     const T = [...this.toks.values()].filter(t => t.scene === sc), D = [...this.objs.values()].filter(o => o.sc === sc && o.k === "w" && (o.w === "d" || o.w === "n"));
