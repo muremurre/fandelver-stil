@@ -2,7 +2,7 @@
 
 Сервер ігрового стола для сайту кампанії. Працює на безкоштовному Cloudflare Workers.
 
-1. Завантажте всі файли (`index.js`, `common.js`, `wrangler.jsonc`, `package.json`, `README.md`) в новий репозиторій `fandelver-stil`.
+1. Завантажте всі файли (`index.js`, `common.js`, `prices.js`, `wrangler.jsonc`, `package.json`, `README.md`) в новий репозиторій `fandelver-stil`.
 2. У Cloudflare: Workers & Pages, Create, Import a repository, виберіть `fandelver-stil`. Назва проєкту теж має бути `fandelver-stil`.
 3. Після розгортання скопіюйте адресу виду `https://fandelver-stil.….workers.dev` і вставте її на сайті у вкладці «Гра».
 

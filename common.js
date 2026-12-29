@@ -99,6 +99,8 @@ export function parseDice(s) {
   const d = []; let b = 0; String(s || "").split(" / ")[0].replace(/[−–]/g, "-").replace(/\s+/g, "").replace(/([+-]?)(?:(\d*)[кkdд](\d+)|(\d+))/gi, (_, g, c, f, n) => { if (f) d.push([+f, Math.min(60, +c || 1), g === "-" ? -1 : 1]); else b += (g === "-" ? -1 : 1) * +n; return ""; });
   return { d, b };
 }
+// типи торговців: номер у списку це біт у prices.js, тому нові дописувати лише в кінець
+export const TRADES = ["Коваль", "Зброяр", "Алхімік", "Трактирник", "Крамар", "Маг", "Храм", "Ювелір", "Стайня", "Чорний ринок"];
 export const FAILS = ["paralyzed", "petrified", "stunned", "unconscious"];
 // укриття цілі: 0 немає, 2 половина, 5 три чверті. W: стіни, що закривають зір; L: істоти, які можуть стояти на дорозі
 export function coverOf(W, a, b, L = []) {
